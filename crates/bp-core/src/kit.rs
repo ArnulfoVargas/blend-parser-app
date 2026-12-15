@@ -412,8 +412,11 @@ impl Sheet {
                 let (a, b) = (fw - pw, fd - pd);
                 // The free rectangle's corner, or lined up with the load's front or
                 // left edge: anywhere inside it is free.
-                let xs = [f[0], self.load.map_or(f[0], |l| l[0].clamp(f[0], f[2] - pw))];
-                let ys = [f[1], self.load.map_or(f[1], |l| l[1].clamp(f[1], f[3] - pd))];
+                // `min` then `max`, not `clamp`: a piece that fills the rectangle
+                // within the 1e-4 allowed above leaves its far bound just under its
+                // near one, and `clamp` panics on that.
+                let xs = [f[0], self.load.map_or(f[0], |l| l[0].min(f[2] - pw).max(f[0]))];
+                let ys = [f[1], self.load.map_or(f[1], |l| l[1].min(f[3] - pd).max(f[1]))];
                 for x in xs {
                     for y in ys {
                         let r = [x, y, x + pw, y + pd];
@@ -663,10 +666,14 @@ fn assembly(pieces: &[Piece]) -> (Vec<Step>, Vec<Group>) {
         let mut done = vec![false; n];
         let mut touch = vec![0.0f32; n];
         for _ in 0..ids.len() {
+            // A piece whose way in needs others in place first waits for them
+            // (unless nothing else can go, which a split never asks for).
+            let ready = |i: usize| pieces[i].after.iter().all(|&j| done[j] || placed[j] || !ids.contains(&j));
+            let any_ready = ids.iter().any(|&i| !done[i] && ready(i));
             let next = ids
                 .iter()
                 .copied()
-                .filter(|&i| !done[i])
+                .filter(|&i| !done[i] && (!any_ready || ready(i)))
                 .max_by(|&a, &b| {
                     // Ties go to the lower label, so equal pieces build in order.
                     touch[a]
@@ -830,7 +837,7 @@ mod tests {
         use crate::split::tests::cuboid;
         let piece = |lo, hi| {
             let (positions, tris) = cuboid(lo, hi);
-            Piece { slot: 0, positions, tris, volume_mm3: 1.0, contacts: vec![] }
+            Piece { slot: 0, positions, tris, volume_mm3: 1.0, contacts: vec![], insert: None, after: vec![] }
         };
         let mut open = piece([0.0; 3], [20.0; 3]);
         open.tris.pop();
@@ -859,7 +866,7 @@ mod tests {
     fn piece(slot: u8, lo: Vec3, hi: Vec3, contacts: Vec<(usize, f32)>) -> Piece {
         let (positions, tris) = cuboid(lo, hi);
         let s = geom::sub(hi, lo);
-        Piece { slot, positions, tris, volume_mm3: s[0] * s[1] * s[2], contacts }
+        Piece { slot, positions, tris, volume_mm3: s[0] * s[1] * s[2], contacts, insert: None, after: vec![] }
     }
 
     #[test]

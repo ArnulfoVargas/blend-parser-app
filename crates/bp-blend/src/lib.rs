@@ -500,6 +500,8 @@ mod tests {
                     mix: false,
                     contents: Default::default(),
                     pins: None,
+                    method: Default::default(),
+                    clearance_mm: 0.15,
                 },
                 density_g_cm3: 1.24,
                 flush: Default::default(),

@@ -17,10 +17,11 @@ use rayon::prelude::*;
 use crate::bvh::{Bvh, TriSoup};
 use crate::geom::{self, Bary, Vec3};
 
+pub mod assemble;
 mod pins;
 mod shells;
 mod skin;
-pub use shells::{color_pieces, painted, pieces_of, ColorPiece};
+pub use shells::{color_pieces, painted, pieces_of, ColorPiece, Painted};
 
 pub use pins::PinParams;
 use pins::{Pins, GAP};
@@ -55,6 +56,10 @@ pub struct Piece {
     pub volume_mm3: f32,
     /// Neighbouring pieces and the area each one touches, in mm².
     pub contacts: Vec<(usize, f32)>,
+    /// The way the piece moves to go into place, when the split knows it.
+    pub insert: Option<Vec3>,
+    /// Pieces that must be in place before this one goes in.
+    pub after: Vec<usize>,
 }
 
 /// A pin and the two pieces it keys together.
@@ -822,6 +827,26 @@ fn simplify_patches(
         .collect()
 }
 
+/// Which points of a grid of `h` mm round `soup` lie inside it, by the same
+/// vote the split uses (it outvotes holes and overlapping shells): the grid's
+/// first voxel centre, its voxel size (grown when the grid would be too
+/// large), its size in voxels and a flag per voxel, x fastest.
+pub(crate) fn inside_grid(soup: &TriSoup, bvh: &Bvh, h: f32) -> (Vec3, f32, [usize; 3], Vec<bool>) {
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for p in soup.corners.iter().flatten() {
+        lo = std::array::from_fn(|a| lo[a].min(p[a]));
+        hi = std::array::from_fn(|a| hi[a].max(p[a]));
+    }
+    let mut h = h.max(0.05);
+    let dims = |h: f32| -> [usize; 3] { std::array::from_fn(|a| ((hi[a] - lo[a]) / h).ceil() as usize + 4) };
+    while dims(h).iter().product::<usize>() > MAX_VOXELS {
+        h *= 1.1;
+    }
+    let grid = Grid { origin: std::array::from_fn(|a| lo[a] - 2.0 * h), h, n: dims(h) };
+    let flags = inside(&grid, bvh, soup);
+    (grid.center(0), h, grid.n, flags)
+}
+
 /// `soup` is the painted surface in millimetres; `label(soup_tri, bary)` is the
 /// colour at a point of it.
 pub fn split(soup: &TriSoup, label: impl Fn(u32, Bary) -> u8 + Sync, params: SplitParams) -> Split {
@@ -973,6 +998,8 @@ pub fn split(soup: &TriSoup, label: impl Fn(u32, Bary) -> u8 + Sync, params: Spl
             tris,
             volume_mm3: sizes[c] as f32 * h * h * h,
             contacts: vec![],
+            insert: None,
+            after: vec![],
         });
     }
     for ((a, b), n) in faces {

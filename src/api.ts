@@ -156,7 +156,12 @@ export interface Summary {
 }
 
 /** How the kit is cut: joint detail, colour depth over a one-colour core, and the least piece kept apart. */
-export interface KitOptions { voxelMm: number; depthMm: number; coreSlot: number | null; minPieceMm3: number; mix: boolean; contents: KitContents; pins?: KitPins | null }
+export interface KitOptions {
+  voxelMm: number; depthMm: number; coreSlot: number | null; minPieceMm3: number; mix: boolean; contents: KitContents; pins?: KitPins | null;
+  /** assemble: pieces that always go together by hand (plane cuts and inlays); voxel: joins that follow the paint. */
+  method?: KitMethod; clearanceMm?: number;
+}
+export type KitMethod = "assemble" | "voxel";
 /** Pins keying the kit's pieces together: their size and the gap round them. */
 export interface KitPins { diameterMm: number; depthMm: number; clearanceMm: number }
 /** What the kit ZIP holds besides its summary, and how sharp its pictures are. */
@@ -164,7 +169,11 @@ export interface KitContents { threeMf: boolean; stl: "none" | "piece" | "colour
 /** How far the kit export has got; 0 of 0 while it cannot tell. */
 export interface KitProgress { stage: "split" | "plates" | "pictures" | "files"; done: number; total: number }
 /** What the kit came out with: pieces, plates, and what to look at (too big, to review, left out). */
-export interface KitResult { pieces: number; plates: number; oversize: number; review: number; dropped: number; pins: number; unpinned: number; bytes: number }
+export interface KitResult {
+  pieces: number; plates: number; oversize: number; review: number; dropped: number; pins: number; unpinned: number; bytes: number;
+  /** Hand-assembly split: parts cut off, inlays, paint left in the body's colour (mm²), voxel size an open model was closed at. */
+  planeCuts: number; inlays: number; lostMm2: number; solidifiedMm: number | null;
+}
 export interface Hit { point: Vec3; normal: Vec3 }
 /** A wall: where it was measured, the point across, and its thickness in mm (null with nothing across). */
 export interface Wall { point: Vec3; across: Vec3; mm: number | null }

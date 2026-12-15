@@ -26,6 +26,13 @@ pub struct KitDto {
     pub unpinned: usize,
     /// Size of the ZIP written.
     pub bytes: u64,
+    /// Hand-assembly split only: parts cut off at flat colour borders, inlays,
+    /// painted area no inlay could reach (left in the body's colour, mm²), and
+    /// the voxel size an open model was closed at, if it was.
+    pub plane_cuts: usize,
+    pub inlays: usize,
+    pub lost_mm2: f32,
+    pub solidified_mm: Option<f32>,
 }
 
 /// How far the colour kit export has got: `split`, `plates`, `pictures` or

@@ -2871,6 +2871,30 @@ impl Project {
         pieces
     }
 
+    /// The model as one-colour pieces in final millimetres that go together
+    /// by hand: whole parts cut off at flat colour borders and inlays that
+    /// slide straight into their pockets (see [`split::assemble`]). The
+    /// painted borders are followed leaf by leaf, as painted.
+    pub fn assemble_by_color(
+        &self,
+        params: split::assemble::AssembleParams,
+    ) -> Result<(Split, split::assemble::AssembleReport), split::assemble::AssembleError> {
+        let parts: Vec<split::Painted> = self
+            .work
+            .parts
+            .iter()
+            .zip(&self.trees)
+            .map(|(part, nodes)| {
+                let mut p = split::painted(part, nodes);
+                for v in &mut p.positions {
+                    *v = geom::scale(*v, self.scale);
+                }
+                p
+            })
+            .collect();
+        split::assemble::assemble(&parts, params)
+    }
+
     /// The model as solid pieces per colour, in final millimetres, that fit
     /// back together into the whole part.
     pub fn split_by_color(&self, params: SplitParams) -> Split {

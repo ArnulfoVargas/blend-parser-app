@@ -1301,11 +1301,21 @@ pub async fn export_color_zip(
     options: bp_3mf::project_file::KitSettings,
     lang: String,
 ) -> CmdResult<dto::KitDto> {
-    let bp_3mf::project_file::KitSettings { voxel_mm, depth_mm, core_slot, min_piece_mm3, mix, contents, pins } =
-        options;
+    let bp_3mf::project_file::KitSettings {
+        voxel_mm,
+        depth_mm,
+        core_slot,
+        min_piece_mm3,
+        mix,
+        contents,
+        pins,
+        method,
+        clearance_mm,
+    } = options;
     let lang = bp_3mf::KitLang::from_code(&lang);
     in_range(voxel_mm, 0.2..=2.0, "error.kitDetailRange")?;
     in_range(depth_mm, 0.0..=50.0, "error.kitDepthRange")?;
+    in_range(clearance_mm, 0.0..=1.0, "error.kitClearanceRange")?;
     if let Some(p) = pins {
         in_range(p.diameter_mm, 2.0..=20.0, "error.kitPinDiameterRange")?;
         in_range(p.depth_mm, 1.0..=20.0, "error.kitPinDepthRange")?;
@@ -1343,8 +1353,28 @@ pub async fn export_color_zip(
             mix,
             contents,
             pins,
+            method,
+            clearance_mm,
         });
-        let split = d.project.split_by_color(params);
+        let (split, report) = match method {
+            bp_3mf::project_file::KitMethod::Voxel => (d.project.split_by_color(params), None),
+            bp_3mf::project_file::KitMethod::Assemble => {
+                let assemble = bp_core::AssembleParams {
+                    // 0 asks for the usual depth, as "to the middle" does for voxels.
+                    depth_mm: if depth_mm > 0.0 { depth_mm } else { bp_core::AssembleParams::default().depth_mm },
+                    clearance_mm,
+                    min_piece_mm3: params.min_piece_mm3,
+                    core_slot,
+                    pins: params.pins,
+                    ..Default::default()
+                };
+                match d.project.assemble_by_color(assemble) {
+                    Ok((split, report)) => (split, Some(report)),
+                    Err(bp_core::AssembleError::Empty) => return Err(AppError::new("error.kitEmpty")),
+                    Err(bp_core::AssembleError::Open) => return Err(AppError::new("error.kitOpen")),
+                }
+            }
+        };
         if split.pieces.is_empty() {
             return Err(AppError::new("error.kitEmpty"));
         }
@@ -1452,6 +1482,10 @@ pub async fn export_color_zip(
             pins: s.pins,
             unpinned: s.unpinned,
             bytes: std::fs::metadata(&path).map_or(0, |m| m.len()),
+            plane_cuts: report.as_ref().map_or(0, |r| r.plane_cuts),
+            inlays: report.as_ref().map_or(0, |r| r.inlays),
+            lost_mm2: report.as_ref().map_or(0.0, |r| r.lost.iter().map(|l| l.1).sum()),
+            solidified_mm: report.as_ref().and_then(|r| r.solidified),
         })
     })
     .await

@@ -817,6 +817,19 @@
       <h2 id="h-zip" data-i18n="zip.title">Exportar por color</h2>
       <p class="help" data-i18n="zip.help"></p>
       <div class="field">
+        <label for="kit-method" data-i18n="zip.method">Cómo dividir</label>
+        <select class="select" id="kit-method" aria-describedby="kit-method-help">
+          <option value="assemble" selected data-i18n="zip.methodAssemble">Para armar a mano: cortes planos e incrustaciones</option>
+          <option value="voxel" data-i18n="zip.methodVoxel">Por vóxeles: uniones que siguen la pintura</option>
+        </select>
+        <p class="help" id="kit-method-help" data-i18n="zip.methodHelp"></p>
+      </div>
+      <div class="field" id="kit-gap-field">
+        <label for="kit-gap" data-i18n="zip.gap">Holgura de las incrustaciones</label>
+        <div class="field__unit"><input class="input" id="kit-gap" type="number" inputmode="decimal" min="0" max="1" step="0.05" value="0.15" aria-describedby="kit-gap-help"><span>mm</span></div>
+        <p class="help" id="kit-gap-help" data-i18n="zip.gapHelp"></p>
+      </div>
+      <div class="field" id="voxel-field">
         <label for="voxel" data-i18n="zip.detail">Detalle de las uniones</label>
         <select class="select" id="voxel">
           <option value="0.3" data-i18n="zip.detailFine">Fino, 0,3 mm (más lento)</option>

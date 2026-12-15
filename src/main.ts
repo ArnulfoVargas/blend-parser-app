@@ -21,6 +21,7 @@ import {
   type Filament,
   type Filaments,
   type KitContents,
+  type KitMethod,
   type KitPins,
   type KitProgress,
   type PlatePrefs,
@@ -2051,10 +2052,17 @@ $("#export-pieces").addEventListener("click", () => {
 const zipDialog = $<HTMLDialogElement>("#zip-dialog");
 
 /** The core's colour only matters when colours stop short of the centre. */
+const kitMethod = (): KitMethod => ($<HTMLSelectElement>("#kit-method").value === "voxel" ? "voxel" : "assemble");
 const syncCore = () => {
-  $<HTMLElement>("#core-field").hidden = !(Number($<HTMLInputElement>("#depth").value) > 0);
+  // Inlays always sit in a body of one colour; voxels only have a core when colours stop short of the middle.
+  const assemble = kitMethod() === "assemble";
+  $<HTMLElement>("#core-field").hidden = !(assemble || Number($<HTMLInputElement>("#depth").value) > 0);
+  $<HTMLElement>("#voxel-field").hidden = assemble;
+  $<HTMLElement>("#kit-gap-field").hidden = !assemble;
+  $("#depth-help").textContent = t(assemble ? "zip.depthHelpAssemble" : "zip.depthHelp");
 };
 $("#depth").addEventListener("input", syncCore);
+$("#kit-method").addEventListener("change", syncCore);
 const syncPins = () => {
   $<HTMLElement>("#pin-sizes").hidden = !$<HTMLInputElement>("#zip-pins").checked;
 };
@@ -2120,6 +2128,8 @@ $("#open-zip").addEventListener("click", () => {
   // The document remembers how its kit was last cut, project files included.
   const last = summary.kit;
   if (last) {
+    $<HTMLSelectElement>("#kit-method").value = last.method ?? "assemble";
+    $<HTMLInputElement>("#kit-gap").value = String(last.clearanceMm ?? 0.15);
     $<HTMLSelectElement>("#voxel").value = String(last.voxelMm);
     $<HTMLInputElement>("#depth").value = String(last.depthMm);
     $<HTMLInputElement>("#min-piece").value = String(last.minPieceMm3);
@@ -2177,12 +2187,17 @@ $("#export-zip").addEventListener("click", async () => {
   const minPiece = $<HTMLInputElement>("#min-piece");
   const depthMm = Number(depth.value);
   const minPieceMm3 = Number(minPiece.value);
+  const gap = $<HTMLInputElement>("#kit-gap");
+  const clearanceMm = Number(gap.value);
+  const method = kitMethod();
   const depthOk = depth.value !== "" && depthMm >= 0 && depthMm <= 50;
   const minOk = minPiece.value !== "" && minPieceMm3 >= 0 && minPieceMm3 <= 10000;
+  const gapOk = method !== "assemble" || (gap.value !== "" && clearanceMm >= 0 && clearanceMm <= 1);
   depth.setAttribute("aria-invalid", String(!depthOk));
   minPiece.setAttribute("aria-invalid", String(!minOk));
-  if (!depthOk || !minOk) {
-    (depthOk ? minPiece : depth).focus();
+  gap.setAttribute("aria-invalid", String(!gapOk));
+  if (!depthOk || !minOk || !gapOk) {
+    (!depthOk ? depth : !minOk ? minPiece : gap).focus();
     return;
   }
   const pins = pinOptions();
@@ -2197,11 +2212,13 @@ $("#export-zip").addEventListener("click", async () => {
   const options = {
     voxelMm: Number($<HTMLSelectElement>("#voxel").value),
     depthMm,
-    coreSlot: depthMm > 0 && core !== "" ? Number(core) : null,
+    coreSlot: (method === "assemble" || depthMm > 0) && core !== "" ? Number(core) : null,
     minPieceMm3,
     mix: $<HTMLInputElement>("#zip-mix").checked,
     contents,
     pins,
+    method,
+    clearanceMm: method === "assemble" ? clearanceMm : 0.15,
   };
   zipDialog.close();
   if (!(await confirmOversize())) return;
@@ -2218,6 +2235,7 @@ $("#export-zip").addEventListener("click", async () => {
     lastKit = { pieces: r.pieces, bytes: r.bytes, quality: contents.quality };
     const done = [
       t("zip.saved", { count: r.pieces, n: r.pieces, plates: r.plates, path, size: size(r.bytes) }),
+      r.planeCuts || r.inlays ? t("zip.assembled", { cuts: r.planeCuts, inlays: r.inlays }) : "",
       r.pins ? t("zip.pinsMade", { count: r.pins, n: r.pins }) : "",
       r.unpinned ? t("zip.unpinned", { count: r.unpinned, n: r.unpinned }) : "",
     ]
@@ -2227,7 +2245,10 @@ $("#export-zip").addEventListener("click", async () => {
     const notes = [
       r.oversize ? t("zip.oversize", { count: r.oversize, n: r.oversize }) : "",
       r.review > r.oversize ? t("zip.review", { count: r.review, n: r.review }) : "",
-      r.dropped ? t("zip.dropped", { count: r.dropped, n: r.dropped }) : "",
+      r.dropped && method !== "assemble" ? t("zip.dropped", { count: r.dropped, n: r.dropped }) : "",
+      // Paint no inlay could reach stays the body's colour; a few mm² of ragged border is not worth a word.
+      r.lostMm2 >= 20 ? t("zip.lost", { area: Math.round(r.lostMm2) }) : "",
+      r.solidifiedMm !== null ? t("zip.solidified", { mm: r.solidifiedMm.toFixed(2) }) : "",
     ].filter(Boolean);
     toast([done, ...notes].join(" "), notes.length ? "error" : "ok");
   } catch (e) {
