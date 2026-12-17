@@ -653,8 +653,26 @@ fn assembly(pieces: &[Piece]) -> (Vec<Step>, Vec<Group>) {
     let mut steps = Vec::with_capacity(n);
     let mut out = Vec::with_capacity(groups.len());
     let mut placed = vec![false; n];
+    let mut groups = groups;
+    let mut group_of = group_of;
     for (g, &k) in order.iter().enumerate() {
-        let ids = &groups[k];
+        // A piece waiting for one of a group still to come goes with that
+        // group: built now, that piece would come after it, through its way.
+        let mut ids = std::mem::take(&mut groups[k]);
+        loop {
+            let late = ids.iter().enumerate().find_map(|(at, &i)| {
+                pieces[i]
+                    .after
+                    .iter()
+                    .find(|&&j| j < n && !placed[j] && !ids.contains(&j))
+                    .map(|&j| (at, i, group_of[j]))
+            });
+            let Some((at, i, to)) = late else { break };
+            ids.remove(at);
+            groups[to].push(i);
+            group_of[i] = to;
+        }
+        let ids = &ids;
         let mut joins: Vec<(usize, usize, f32)> = ids
             .iter()
             .flat_map(|&i| pieces[i].contacts.iter().map(move |c| (i, c.0, c.1)))
@@ -771,7 +789,9 @@ fn clusters(pieces: &[Piece]) -> Vec<Vec<usize>> {
 
 /// The triangles of `a` lying on `b`'s surface, within `tol` mm: where glue goes.
 pub fn contact_faces(a: &Piece, b: &Piece, tol: f32) -> Vec<usize> {
-    let cell = tol.max(1e-3) * 4.0;
+    // Cells about the size of the faces: a cell as small as a tight
+    // tolerance puts each face into millions of them.
+    let cell = (tol * 4.0).max(0.5);
     let key = |p: Vec3| p.map(|x| (x / cell).floor() as i32);
     let mut grid: HashMap<[i32; 3], Vec<usize>> = HashMap::new();
     for (t, tri) in b.tris.iter().enumerate() {

@@ -27,9 +27,11 @@ const PAL: [[u8; 3]; 8] = [
     [0x16, 0xA0, 0x85],
 ];
 
-fn load_obj(path: &str, up_y: bool) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+/// Positions, triangles and each triangle's `usemtl sN` slot (0 without one).
+fn load_obj(path: &str, up_y: bool) -> (Vec<Vec3>, Vec<[u32; 3]>, Vec<u8>) {
     let text = std::fs::read_to_string(path).expect("read obj");
-    let (mut v, mut f) = (vec![], vec![]);
+    let (mut v, mut f, mut labels) = (vec![], vec![], vec![]);
+    let mut slot = 0u8;
     for line in text.lines() {
         let mut it = line.split_whitespace();
         match it.next() {
@@ -37,6 +39,7 @@ fn load_obj(path: &str, up_y: bool) -> (Vec<Vec3>, Vec<[u32; 3]>) {
                 let p: Vec<f32> = it.take(3).map(|x| x.parse().unwrap_or(0.0)).collect();
                 v.push(if up_y { [p[0], -p[2], p[1]] } else { [p[0], p[1], p[2]] });
             }
+            Some("usemtl") => slot = it.next().and_then(|m| m.strip_prefix('s')?.parse().ok()).unwrap_or(0),
             Some("f") => {
                 let idx: Vec<u32> = it
                     .map(|x| {
@@ -50,12 +53,13 @@ fn load_obj(path: &str, up_y: bool) -> (Vec<Vec3>, Vec<[u32; 3]>) {
                     .collect();
                 for k in 1..idx.len().saturating_sub(1) {
                     f.push([idx[0], idx[k], idx[k + 1]]);
+                    labels.push(slot);
                 }
             }
             _ => {}
         }
     }
-    (v, f)
+    (v, f, labels)
 }
 
 fn bounds(p: &[Vec3]) -> (Vec3, Vec3) {
@@ -239,6 +243,52 @@ fn refine(v: &mut Vec<Vec3>, f: &mut Vec<[u32; 3]>, max: f32) {
     }
 }
 
+/// How faithful the pieces are to the painted model, the same way for any
+/// split: of the pieces' faces on the model's surface (within 0.02 mm), the
+/// area in a colour other than the model's there (paint lost); and of the
+/// model's surface, the area no piece face lies on (shape lost; also the
+/// faces of overlapping shells inside the solid) and the whole of it.
+fn fidelity(pieces: &[split::Piece], v: &[Vec3], f: &[[u32; 3]], labels: &[u8]) -> (f32, f32, f32) {
+    let mut model = TriSoup::default();
+    for (i, t) in f.iter().enumerate() {
+        model.push(t.map(|k| v[k as usize]), 0, i as u32);
+    }
+    let model_bvh = Bvh::build(&model);
+    let mut all = TriSoup::default();
+    let (mut lost, mut on) = (0.0f32, 0.0f32);
+    for p in pieces {
+        for t in &p.tris {
+            let c = t.map(|k| p.positions[k as usize]);
+            all.push(c, 0, 0);
+            let q = geom::scale(geom::add(geom::add(c[0], c[1]), c[2]), 1.0 / 3.0);
+            if let Some((m, b)) = model_bvh.nearest_within(&model, q, 0.02) {
+                if geom::len(geom::sub(geom::at(&model.corners[m as usize], b), q)) <= 0.02 {
+                    let a = geom::area(&c);
+                    on += a;
+                    if labels[m as usize] != p.slot {
+                        lost += a;
+                    }
+                }
+            }
+        }
+    }
+    let all_bvh = Bvh::build(&all);
+    let (mut uncovered, mut total) = (0.0f32, 0.0f32);
+    for c in &model.corners {
+        let a = geom::area(c);
+        total += a;
+        let q = geom::scale(geom::add(geom::add(c[0], c[1]), c[2]), 1.0 / 3.0);
+        let near = all_bvh
+            .nearest_within(&all, q, 0.05)
+            .is_some_and(|(t, b)| geom::len(geom::sub(geom::at(&all.corners[t as usize], b), q)) <= 0.05);
+        if !near {
+            uncovered += a;
+        }
+    }
+    let _ = on;
+    (lost, uncovered, total)
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let dir = args.next().expect("out dir");
@@ -251,30 +301,64 @@ fn main() {
         let height: f32 = it.next().and_then(|x| x.parse().ok()).unwrap_or(150.0);
         let up_y = it.next().unwrap_or("y") == "y";
         let name = format!("{}_{}", std::path::Path::new(path).file_stem().unwrap().to_string_lossy(), scheme);
-        let (mut v, mut f) = load_obj(path, up_y);
-        let (lo, hi) = bounds(&v);
-        let k = height / (hi[2] - lo[2]);
-        for p in &mut v {
-            *p = std::array::from_fn(|a| (p[a] - lo[a]) * k);
-        }
-        // Painting in BlendParser follows borders finer than a millimetre.
-        if f.len() < 60_000 {
-            refine(&mut v, &mut f, 2.0);
-        }
-        let (lo, hi) = bounds(&v);
-        let labels: Vec<u8> = f
-            .iter()
-            .map(|t| {
-                let c =
-                    geom::scale(geom::add(geom::add(v[t[0] as usize], v[t[1] as usize]), v[t[2] as usize]), 1.0 / 3.0);
-                paint(scheme, c, lo, hi)
-            })
-            .collect();
+        let (mut v, mut f, file_labels) = load_obj(path, up_y);
+        // `paint`: the model as BlendParser painted and sized it, as it is.
+        let labels: Vec<u8> = if scheme == "paint" {
+            file_labels
+        } else {
+            let (lo, hi) = bounds(&v);
+            let k = height / (hi[2] - lo[2]);
+            for p in &mut v {
+                *p = std::array::from_fn(|a| (p[a] - lo[a]) * k);
+            }
+            // Painting in BlendParser follows borders finer than a millimetre.
+            if f.len() < 60_000 {
+                refine(&mut v, &mut f, 2.0);
+            }
+            let (lo, hi) = bounds(&v);
+            f.iter()
+                .map(|t| {
+                    let c = geom::scale(
+                        geom::add(geom::add(v[t[0] as usize], v[t[1] as usize]), v[t[2] as usize]),
+                        1.0 / 3.0,
+                    );
+                    paint(scheme, c, lo, hi)
+                })
+                .collect()
+        };
         let painted = Painted { positions: v.clone(), tris: f.clone(), labels };
-        let params = AssembleParams { pins, ..Default::default() };
+        let clearance_mm = std::env::var("CLEARANCE").ok().and_then(|c| c.parse().ok()).unwrap_or(0.15);
+        let exact_paint = std::env::var("EXACT_PAINT").is_ok();
+        let params = AssembleParams { pins, clearance_mm, exact_paint, ..Default::default() };
+        if let Ok(vx) = std::env::var("VOXEL") {
+            // The 3MF way: every point the colour of the nearest paint, the
+            // model's own surface outside.
+            let voxel_mm: f32 = vx.parse().unwrap_or(0.5);
+            let mut soup = TriSoup::default();
+            for (i, t) in f.iter().enumerate() {
+                soup.push(t.map(|k| v[k as usize]), 0, i as u32);
+            }
+            let t0 = std::time::Instant::now();
+            let labels = &painted.labels;
+            let sp = split::split(
+                &soup,
+                |t, _| labels[t as usize],
+                split::SplitParams { voxel_mm, min_piece_mm3: 0.0, exact_skin: true, ..Default::default() },
+            );
+            let secs = t0.elapsed().as_secs_f32();
+            let sum: f32 = sp.pieces.iter().map(|p| p.volume_mm3).sum();
+            let open = sp.pieces.iter().filter(|p| !split::watertight(&p.tris)).count();
+            let (lost, uncovered, total) = fidelity(&sp.pieces, &v, &f, labels);
+            println!(
+                "{name} VOXEL {voxel_mm}: {} pieces in {secs:.1}s | volume {sum:.0} mm³ | open {open} | paint lost {lost:.0} mm² | surface not on a piece {uncovered:.0} of {total:.0} mm²",
+                sp.pieces.len()
+            );
+            continue;
+        }
         let t0 = std::time::Instant::now();
         let result = assemble(std::slice::from_ref(&painted), params);
         let secs = t0.elapsed().as_secs_f32();
+        eprintln!("  split done in {secs:.1}s");
         let (split, report) = match result {
             Ok(r) => r,
             Err(e) => {
@@ -282,14 +366,8 @@ fn main() {
                 continue;
             }
         };
-        // The model's own volume.
-        let model_vol: f32 = f
-            .iter()
-            .map(|t| {
-                let (a, b, c) = (v[t[0] as usize], v[t[1] as usize], v[t[2] as usize]);
-                geom::dot(a, geom::cross(b, c)) / 6.0
-            })
-            .sum();
+        // The solid the split worked on: overlapping shells counted once.
+        let model_vol = report.model_mm3;
         let mut model_soup = TriSoup::default();
         for t in &f {
             model_soup.push(t.map(|i| v[i as usize]), 0, 0);
@@ -300,14 +378,100 @@ fn main() {
             geom::len(geom::sub(geom::at(&model_soup.corners[t as usize], b), q))
         };
         let sum: f32 = split.pieces.iter().map(|p| p.volume_mm3).sum();
+        {
+            let (lost, uncovered, total) = fidelity(&split.pieces, &v, &f, &painted.labels);
+            println!(
+                "{name} measured: paint lost {lost:.0} mm² | surface not on a piece {uncovered:.0} of {total:.0} mm²"
+            );
+        }
         let open = split.pieces.iter().filter(|p| !split::watertight(&p.tris)).count();
         let n = split.pieces.len();
+        // Pieces that take the same room (with no clearance they only touch).
+        if std::env::var("OVERLAP").is_ok() {
+            use manifold_rust::manifold::Manifold;
+            use manifold_rust::types::MeshGL;
+            let solids: Vec<Manifold> = split
+                .pieces
+                .iter()
+                .map(|p| {
+                    // Welded by position: runs of the booleans repeat corners.
+                    let mut id = std::collections::HashMap::new();
+                    let mut pos: Vec<f32> = vec![];
+                    let remap: Vec<u32> = p
+                        .positions
+                        .iter()
+                        .map(|v| {
+                            *id.entry(v.map(f32::to_bits)).or_insert_with(|| {
+                                pos.extend_from_slice(v);
+                                (pos.len() / 3 - 1) as u32
+                            })
+                        })
+                        .collect();
+                    let m = Manifold::from_mesh_gl(&MeshGL {
+                        num_prop: 3,
+                        vert_properties: pos,
+                        tri_verts: p.tris.iter().flatten().map(|&v| remap[v as usize]).collect(),
+                        ..Default::default()
+                    });
+                    if m.status() != manifold_rust::types::Error::NoError {
+                        println!("    not a solid: slot {} {:.0} mm³ ({:?})", p.slot, p.volume_mm3, m.status());
+                    }
+                    m
+                })
+                .collect();
+            for a in 0..solids.len() {
+                for b in a + 1..solids.len() {
+                    let v = solids[a].intersection(&solids[b]).volume();
+                    if v > 0.05 {
+                        let (pa, pb) = (&split.pieces[a], &split.pieces[b]);
+                        println!(
+                            "    overlap: {a} (slot {}, {:.0} mm³, in {:?}) and {b} (slot {}, {:.0} mm³, in {:?}) share {v:.2} mm³",
+                            pa.slot, pa.volume_mm3, pa.insert.is_some(), pb.slot, pb.volume_mm3, pb.insert.is_some()
+                        );
+                    }
+                }
+            }
+        }
+        let tk = std::time::Instant::now();
         let kit = kit::kit(split, Bed::plain(256.0, 256.0));
+        eprintln!("  kit laid out in {:.1}s", tk.elapsed().as_secs_f32());
+        if std::env::var("CYCLES").is_ok() {
+            let n = kit.pieces.len();
+            let mut cyc = vec![];
+            for i in 0..n {
+                let mut seen = vec![false; n];
+                let mut todo: Vec<usize> = kit.pieces[i].after.clone();
+                while let Some(x) = todo.pop() {
+                    if x == i {
+                        cyc.push(i);
+                        break;
+                    }
+                    if x < n && !seen[x] {
+                        seen[x] = true;
+                        todo.extend(kit.pieces[x].after.iter().copied());
+                    }
+                }
+            }
+            println!("    kit pieces in a waiting cycle: {} {:?}", cyc.len(), &cyc[..cyc.len().min(12)]);
+            for &i in cyc.iter().take(6) {
+                let p = &kit.pieces[i];
+                println!(
+                    "      {i}: slot {} {:.0} mm³ in {:?} after {:?}",
+                    p.slot,
+                    p.volume_mm3,
+                    p.insert.is_some(),
+                    p.after
+                );
+            }
+            continue;
+        }
         // Walk the kit's order and try every piece's way in.
         let soups: Vec<(TriSoup, Bvh)> = kit.pieces.iter().map(soup_of).collect();
         let mut placed: Vec<usize> = vec![];
         let mut bad = vec![];
-        for step in &kit.steps {
+        // NOCHECK: pictures only, no way-in check (the slow part).
+        let check = std::env::var("NOCHECK").is_err();
+        for step in kit.steps.iter().filter(|_| check) {
             let p = &kit.pieces[step.piece];
             if let Some(along) = p.insert {
                 for &q in &placed {
@@ -330,7 +494,7 @@ fn main() {
         }
         println!(
             "{name}: {n} pieces in {secs:.1}s{} | cuts {} inlays {} pins {} | volume {:.0}/{:.0} mm³ ({:+.1}%) | open {open} | blocked {} | no way in {} | lost {:?} | crumbs {} ({:.1} mm³)",
-            report.solidified.map_or(String::new(), |v| format!(" (solidified at {v:.2} mm)")),
+            report.solidified.map_or(if report.repaired { " (mended)".to_string() } else { String::new() }, |v| format!(" (solidified at {v:.2} mm)")),
             report.plane_cuts,
             report.inlays,
             kit.pins.len(),
@@ -402,6 +566,15 @@ fn main() {
             // millimetre deep, well inside the printer's own tolerance.
             if worst > (0.0005 * kit.pieces[*a].volume_mm3 as f64).max(1.0) {
                 real += 1;
+                if std::env::var("WHY").is_ok() {
+                    let at = |p: usize| kit.steps.iter().position(|st| st.piece == p).map(|k| (k, kit.steps[k].group));
+                    println!(
+                        "    order: piece {a} at {:?}, {b} at {:?}; {b} waits for {a}: {}",
+                        at(*a),
+                        at(*b),
+                        kit.pieces[*b].after.contains(a)
+                    );
+                }
                 let (pa, pb) = (&kit.pieces[*a], &kit.pieces[*b]);
                 println!(
                     "    exact: piece {a} (slot {}, {:.0} mm³, in {:?}, after {:?}) overlaps {b} (slot {}, {:.0} mm³, in {:?}) by up to {worst:.3} mm³ on its way in",
@@ -422,7 +595,10 @@ fn main() {
         // Pictures: assembled, and pulled apart along each piece's way in.
         let together: Vec<Drawn> = kit.pieces.iter().map(|p| (p.positions.clone(), &p.tris[..], p.slot)).collect();
         picture(&format!("{dir}/{name}_a.ppm"), &together, 30.0, 20.0);
-        let spread = height * 0.18;
+        // Pulled out by a share of the model's own size (the height asked
+        // for is 0 when the model keeps its own).
+        let (lo, hi) = bounds(&v);
+        let spread = 0.18 * (0..3).map(|a| hi[a] - lo[a]).fold(0.0f32, f32::max);
         let apart: Vec<Drawn> = kit
             .pieces
             .iter()

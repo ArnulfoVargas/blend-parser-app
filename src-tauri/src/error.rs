@@ -82,6 +82,8 @@ impl From<bp_core::RegionFailure> for AppError {
             F::Region(R::Folded { count }) => Self::with("error.regionFolded", json!({ "count": count })),
             F::Region(R::Clearance { count }) => Self::with("error.regionClearance", json!({ "count": count })),
             F::Region(R::Overlap) => Self::new("error.regionOverlap"),
+            F::Region(R::NotClosed) => Self::new("error.regionNotClosed"),
+            F::Region(R::Unreachable) => Self::new("error.regionUnreachable"),
             F::Everything => Self::new("error.regionEverything"),
             F::Flat => Self::new("error.regionFlat"),
         }

@@ -33,6 +33,27 @@ pub struct KitDto {
     pub inlays: usize,
     pub lost_mm2: f32,
     pub solidified_mm: Option<f32>,
+    /// The model was not closed but was mended as it is (holes capped, faces turned).
+    pub repaired: bool,
+    /// Pieces glued in place, with every bit of paint kept: no straight way in.
+    pub glued: usize,
+}
+
+/// The colour kit's pieces before any ZIP is written (see [`KitDto`]).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KitPreviewDto {
+    pub pieces: usize,
+    pub pins: usize,
+    pub dropped: usize,
+    pub plane_cuts: usize,
+    pub inlays: usize,
+    pub lost_mm2: f32,
+    pub solidified_mm: Option<f32>,
+    /// The model was not closed but was mended as it is (holes capped, faces turned).
+    pub repaired: bool,
+    /// Pieces glued in place, with every bit of paint kept: no straight way in.
+    pub glued: usize,
 }
 
 /// How far the colour kit export has got: `split`, `plates`, `pictures` or
@@ -289,6 +310,8 @@ pub struct SettingsDto {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
+    /// The import just brought the model to the plate's size (see `fit_on_import`).
+    pub fitted_on_import: bool,
     pub file_name: String,
     pub file_size: u64,
     pub import_warnings: Vec<bp_blend::ImportWarning>,
@@ -610,6 +633,7 @@ pub fn summary(doc: &Document, prefs: &Prefs) -> Summary {
     let (waste, plate) = waste_and_plate(doc, prefs, &stats.swaps, stats.size_mm);
     let (flush_mm3_matrix, flush_set) = flush_matrix(doc);
     Summary {
+        fitted_on_import: false,
         file_name: doc.file_name.clone(),
         file_size: doc.file_size,
         import_warnings: doc.import_warnings.clone(),
@@ -955,7 +979,8 @@ pub struct SelectStrokeDto {
 }
 
 /// How a cut region is closed: a shell `mm` thick (the piece `clearance_mm`
-/// smaller than its pocket), or a cap `mm` deep.
+/// smaller than its pocket), a cap `mm` deep, or as the colour kit cuts: flat
+/// cuts and inlays `mm` deep, `clearance_mm` smaller than their pockets.
 #[derive(Deserialize, Clone, Copy)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ClosureDto {
@@ -966,6 +991,11 @@ pub enum ClosureDto {
     },
     Cap {
         mm: f32,
+    },
+    Inlay {
+        mm: f32,
+        #[serde(default)]
+        clearance_mm: f32,
     },
 }
 
@@ -986,6 +1016,7 @@ impl From<ClosureDto> for bp_core::region::Closure {
         match c {
             ClosureDto::Shell { mm, clearance_mm } => Self::Shell { thickness: mm, clearance: clearance_mm },
             ClosureDto::Cap { mm } => Self::Cap { depth: mm },
+            ClosureDto::Inlay { mm, clearance_mm } => Self::Inlay { depth: mm, clearance: clearance_mm },
         }
     }
 }

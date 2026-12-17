@@ -48,6 +48,7 @@ impl Default for SplitParams {
     }
 }
 
+#[derive(Clone)]
 pub struct Piece {
     pub slot: u8,
     /// Millimetres, in place in the assembled model.
@@ -73,7 +74,7 @@ pub struct PinJoin {
     pub axis: Vec3,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Split {
     /// Sorted by colour, then largest first.
     pub pieces: Vec<Piece>,

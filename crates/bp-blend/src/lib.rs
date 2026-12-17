@@ -502,6 +502,7 @@ mod tests {
                     pins: None,
                     method: Default::default(),
                     clearance_mm: 0.15,
+                    exact_paint: false,
                 },
                 density_g_cm3: 1.24,
                 flush: Default::default(),

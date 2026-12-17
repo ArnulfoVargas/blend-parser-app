@@ -68,6 +68,10 @@ pub struct KitSettings {
     /// Gap round each inlay in its pocket (hand-assembly split), in mm.
     #[serde(default = "default_inlay_clearance")]
     pub clearance_mm: f32,
+    /// Hand-assembly split: every bit of paint a piece of its colour, some
+    /// glued in place rather than slid in (see `bp_core::AssembleParams::exact_paint`).
+    #[serde(default)]
+    pub exact_paint: bool,
 }
 
 fn default_inlay_clearance() -> f32 {

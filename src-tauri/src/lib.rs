@@ -110,6 +110,8 @@ pub fn run() {
             commands::export_3mf,
             commands::export_color_zip,
             commands::cancel_color_zip,
+            commands::preview_color_kit,
+            commands::color_kit_mesh,
             commands::export_color_assembly,
             commands::export_color_shells_zip,
         ])

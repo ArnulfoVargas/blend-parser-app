@@ -14,6 +14,8 @@ const CURSOR = { select: "#d63384", erase: "#7b807b" };
 const SUGGESTED: Vec3 = [30, 144, 255];
 
 type Op = "grow" | "connected" | "smooth" | "invert" | "clear";
+/** How the region is closed: a shell under it, a cap, or as the colour kit cuts. */
+type Kind = "shell" | "cap" | "inlay";
 /** A one-click way out of a refused cut: what the button says and what it changes. */
 interface Fix { label: string; run: () => void }
 
@@ -32,9 +34,9 @@ export class RegionPanel {
   private alt = false;
   private through = false;
   private action: "remove" | "extract" = "extract";
-  private kind: "shell" | "cap" = "shell";
+  private kind: Kind = "shell";
   /** Each closing keeps its own size: a shell's thickness, a cap's depth. */
-  private sizes = { shell: 2, cap: 2 };
+  private sizes: Record<Kind, number> = { shell: 2, cap: 2, inlay: 2.5 };
   private layFlat = false;
   private apart = false;
   private byColour = false;
@@ -87,7 +89,9 @@ export class RegionPanel {
     seg("#reg-through", "#reg-visible", (v) => (this.through = v));
     seg("#reg-extract", "#reg-remove", (v) => (this.action = v ? "extract" : "remove"));
     seg("#reg-flat", "#reg-assembled", (v) => (this.layFlat = v));
-    seg("#reg-shell", "#reg-cap", (v) => this.setKind(v ? "shell" : "cap"));
+    for (const kind of ["shell", "cap", "inlay"] as const) {
+      $(`#reg-${kind}`).addEventListener("click", () => { this.setKind(kind); this.changed(); });
+    }
     seg("#reg-by-colour", "#reg-by-brush", (v) => {
       this.byColour = v;
       deps.picking(v);
@@ -220,7 +224,7 @@ export class RegionPanel {
     await this.pick();
   }
 
-  private setKind(kind: "shell" | "cap") {
+  private setKind(kind: Kind) {
     this.kind = kind;
     this.mm.value = String(this.sizes[kind]);
     this.mmRange.value = this.mm.value;
@@ -327,16 +331,18 @@ export class RegionPanel {
   private settings(): { closure: Closure; action: RegionAction } | null {
     const mm = this.mm.valueAsNumber;
     const shell = this.kind === "shell";
-    const ok = Number.isFinite(mm) && (shell ? mm > 0 && mm <= 50 : mm >= -50 && mm <= 50);
+    const inlay = this.kind === "inlay";
+    const ok = Number.isFinite(mm) && (this.kind === "cap" ? mm >= -50 && mm <= 50 : mm > 0 && mm <= 50);
     this.mm.setAttribute("aria-invalid", String(!ok));
     // Clearance only matters for a piece that comes out to fit back.
-    const fits = shell && this.action === "extract";
+    const fits = (shell || inlay) && this.action === "extract";
     const clearanceMm = fits ? this.clearance.valueAsNumber : 0;
-    const clearanceOk = !fits || (Number.isFinite(clearanceMm) && clearanceMm >= 0 && clearanceMm <= 5 && clearanceMm < mm);
+    const clearanceOk =
+      !fits || (Number.isFinite(clearanceMm) && clearanceMm >= 0 && clearanceMm <= (inlay ? 1 : 5) && clearanceMm < mm);
     this.clearance.setAttribute("aria-invalid", String(!clearanceOk));
     if (!ok || !clearanceOk) return null;
     return {
-      closure: shell ? { kind: "shell", mm, clearanceMm } : { kind: "cap", mm },
+      closure: inlay ? { kind: "inlay", mm, clearanceMm } : shell ? { kind: "shell", mm, clearanceMm } : { kind: "cap", mm },
       action: this.action === "remove" ? { kind: "remove" } : { kind: "extract", layFlat: this.layFlat, group: this.group.checked },
     };
   }
@@ -437,6 +443,7 @@ export class RegionPanel {
     pressed("#reg-remove", this.action === "remove");
     pressed("#reg-shell", this.kind === "shell");
     pressed("#reg-cap", this.kind === "cap");
+    pressed("#reg-inlay", this.kind === "inlay");
     pressed("#reg-assembled", !this.layFlat);
     pressed("#reg-flat", this.layFlat);
     pressed("#reg-together", !this.apart);
@@ -451,10 +458,11 @@ export class RegionPanel {
 
     const extract = this.action === "extract";
     const shell = this.kind === "shell";
+    const inlay = this.kind === "inlay";
     $("#reg-mm-label").textContent = t(shell ? "reg.thickness" : "reg.depth");
-    this.mm.min = shell ? "0.1" : "-50";
-    this.mm.title = t(shell ? "reg.thicknessHelp" : "reg.depthHelp");
-    $("#reg-clearance-row").hidden = !shell || !extract;
+    this.mm.min = this.kind === "cap" ? "-50" : "0.1";
+    this.mm.title = t(shell ? "reg.thicknessHelp" : inlay ? "reg.inlayDepthHelp" : "reg.depthHelp");
+    $("#reg-clearance-row").hidden = !(shell || inlay) || !extract;
     $("#reg-place").hidden = !extract;
     $("#reg-group-row").hidden = !extract;
     $("#reg-view").hidden = !extract || !(this.fresh && this.preview);

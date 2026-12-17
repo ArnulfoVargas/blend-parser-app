@@ -120,6 +120,8 @@ export interface Progress { key: string; name: string }
 export interface Companion { kind: "materials" | "buffers" | "textures" | "unmapped"; name: string; found: boolean; required: boolean }
 
 export interface Summary {
+  /** The import just brought the model to the plate's size. */
+  fittedOnImport?: boolean;
   fileName: string;
   fileSize: number;
   importWarnings: { code: string; detail: string }[];
@@ -160,19 +162,25 @@ export interface KitOptions {
   voxelMm: number; depthMm: number; coreSlot: number | null; minPieceMm3: number; mix: boolean; contents: KitContents; pins?: KitPins | null;
   /** assemble: pieces that always go together by hand (plane cuts and inlays); voxel: joins that follow the paint. */
   method?: KitMethod; clearanceMm?: number;
+  /** Hand-assembly split: every bit of paint a piece, some glued in place rather than slid in. */
+  exactPaint?: boolean;
 }
 export type KitMethod = "assemble" | "voxel";
 /** Pins keying the kit's pieces together: their size and the gap round them. */
 export interface KitPins { diameterMm: number; depthMm: number; clearanceMm: number }
 /** What the kit ZIP holds besides its summary, and how sharp its pictures are. */
 export interface KitContents { threeMf: boolean; stl: "none" | "piece" | "colour"; guide: boolean; text: boolean; quality: "low" | "medium" | "high" }
-/** How far the kit export has got; 0 of 0 while it cannot tell. */
-export interface KitProgress { stage: "split" | "plates" | "pictures" | "files"; done: number; total: number }
+/** How far the kit export has got; 0 of 0 while it cannot tell (`cutting` counts cuts made, with no total). */
+export interface KitProgress { stage: "split" | "closing" | "cutting" | "inlays" | "plates" | "pictures" | "files"; done: number; total: number }
+/** The kit's pieces before the ZIP: how many and what became of the paint (see KitResult). */
+export interface KitPreview { pieces: number; pins: number; dropped: number; planeCuts: number; inlays: number; lostMm2: number; solidifiedMm: number | null; repaired: boolean; glued: number }
+/** One kit piece in place in the model, in mm: its slot, the way it goes in (zero when it is a body) and its mesh. */
+export interface KitPiece { slot: number; insert: Vec3; positions: Float32Array; index: Uint32Array }
 /** What the kit came out with: pieces, plates, and what to look at (too big, to review, left out). */
 export interface KitResult {
   pieces: number; plates: number; oversize: number; review: number; dropped: number; pins: number; unpinned: number; bytes: number;
   /** Hand-assembly split: parts cut off, inlays, paint left in the body's colour (mm²), voxel size an open model was closed at. */
-  planeCuts: number; inlays: number; lostMm2: number; solidifiedMm: number | null;
+  planeCuts: number; inlays: number; lostMm2: number; solidifiedMm: number | null; repaired: boolean; glued: number;
 }
 export interface Hit { point: Vec3; normal: Vec3 }
 /** A wall: where it was measured, the point across, and its thickness in mm (null with nothing across). */
@@ -216,7 +224,7 @@ export type SelectionOp = "grow" | "connected" | "smooth" | "invert" | "clear" |
 /** A region suggested from a rough painted selection: out to the sharp edges, the main colour's area, or the whole piece. */
 export interface Suggestion { kind: "edges" | "colour" | "piece"; tris: number[]; count: number }
 /** How a cut region is closed: a shell `mm` thick, the piece `clearanceMm` smaller than its pocket; or a cap `mm` deep (negative bulges out). */
-export type Closure = { kind: "shell"; mm: number; clearanceMm?: number } | { kind: "cap"; mm: number };
+export type Closure = { kind: "shell"; mm: number; clearanceMm?: number } | { kind: "cap"; mm: number } | { kind: "inlay"; mm: number; clearanceMm?: number };
 /** The region goes, or each connected region becomes an object of its own (with `group`, all one object). */
 export type RegionAction = { kind: "remove" } | { kind: "extract"; layFlat: boolean; group?: boolean };
 /** What makes faces the same colour: the model's material, the filament slot, or the colour within ΔE. */
@@ -366,6 +374,27 @@ export const api = {
   /** The colour kit: solid pieces on single-colour plates, STLs and an assembly guide, in one ZIP. */
   exportColorZip: (path: string, o: KitOptions, lang: string) => invoke<KitResult>("export_color_zip", { path, options: o, lang }),
   cancelColorZip: () => invoke<void>("cancel_color_zip"),
+  /** Cuts the kit without writing it; exporting with the same settings next reuses the pieces. */
+  previewColorKit: (o: KitOptions) => invoke<KitPreview>("preview_color_kit", { options: o }),
+  /** The pieces of the last kit cut. */
+  colorKitMesh: async (): Promise<KitPiece[]> => {
+    const buf = await invoke<ArrayBuffer>("color_kit_mesh");
+    const view = new DataView(buf);
+    const out: KitPiece[] = [];
+    let at = 4;
+    for (let n = view.getUint32(0, true); n > 0; n--) {
+      const slot = view.getUint32(at, true);
+      const insert: Vec3 = [view.getFloat32(at + 4, true), view.getFloat32(at + 8, true), view.getFloat32(at + 12, true)];
+      const [verts, tris] = [view.getUint32(at + 16, true), view.getUint32(at + 20, true)];
+      at += 24;
+      const positions = new Float32Array(buf.slice(at, at + verts * 12));
+      at += verts * 12;
+      const index = new Uint32Array(buf.slice(at, at + tris * 12));
+      at += tris * 12;
+      out.push({ slot, insert, positions, index });
+    }
+    return out;
+  },
   exportColorShellsZip: (path: string, thicknessMm: number, mainSolid: boolean, lang: string) =>
     invoke<number>("export_color_shells_zip", { path, thicknessMm, mainSolid, lang }),
   exportColorAssembly: (path: string, thicknessMm: number, mainSolid: boolean) =>

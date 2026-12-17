@@ -351,7 +351,9 @@ impl<'a> Gluing<'a> {
         pairs: &[(usize, usize)],
         frame: &[usize],
     ) -> Self {
-        let tol = kit.voxel_mm * 0.5;
+        // Half a voxel; a split with no voxels (pieces that go together by
+        // hand) leaves its clearance between faces that are glued, up to 1 mm.
+        let tol = if kit.voxel_mm > 0.0 { kit.voxel_mm * 0.5 } else { 1.0 };
         let mut glue: Vec<(usize, Vec<[u32; 3]>)> = vec![];
         for &(m, f) in pairs {
             let faces = bp_core::kit::contact_faces(&kit.pieces[f], &kit.pieces[m], tol);
@@ -2274,6 +2276,7 @@ mod tests {
                 pins: None,
                 method: Default::default(),
                 clearance_mm: 0.15,
+                exact_paint: false,
             },
             density_g_cm3: 1.24,
             flush: Default::default(),
@@ -2395,6 +2398,7 @@ mod tests {
                 pins: None,
                 method: Default::default(),
                 clearance_mm: 0.15,
+                exact_paint: false,
             },
             density_g_cm3: 1.24,
             flush: Default::default(),

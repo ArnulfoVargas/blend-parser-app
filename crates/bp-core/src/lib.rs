@@ -37,6 +37,8 @@ pub use project::{
 };
 pub use scene::{ColorSource, Image, MaterialInfo, Part, Scene};
 pub use snapshot::SnapshotError;
-pub use split::assemble::{AssembleError, AssembleParams, AssembleReport};
+pub use split::assemble::{
+    AssembleError, AssembleParams, AssembleReport, Step as AssembleStep, Watch as AssembleWatch,
+};
 pub use split::{Piece, PinJoin, PinParams, Split, SplitParams};
 pub use waste::{Waste, WasteParams};

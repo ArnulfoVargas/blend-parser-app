@@ -2879,8 +2879,34 @@ impl Project {
         &self,
         params: split::assemble::AssembleParams,
     ) -> Result<(Split, split::assemble::AssembleReport), split::assemble::AssembleError> {
-        let parts: Vec<split::Painted> = self
-            .work
+        self.assemble_by_color_watched(params, &split::assemble::Watch::NONE)
+    }
+
+    /// [`Self::assemble_by_color`], telling `w` how far it has got.
+    pub fn assemble_by_color_watched(
+        &self,
+        params: split::assemble::AssembleParams,
+        w: &split::assemble::Watch,
+    ) -> Result<(Split, split::assemble::AssembleReport), split::assemble::AssembleError> {
+        split::assemble::assemble_watched(&self.painted_mm(), params, w)
+    }
+
+    /// A hash of the shape and paint a colour split starts from: equal
+    /// hashes cut into equal pieces.
+    pub fn paint_fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for p in self.painted_mm() {
+            p.positions.iter().flatten().for_each(|x| x.to_bits().hash(&mut h));
+            p.tris.hash(&mut h);
+            p.labels.hash(&mut h);
+        }
+        h.finish()
+    }
+
+    /// Every part as a painted surface in final millimetres.
+    pub fn painted_mm(&self) -> Vec<split::Painted> {
+        self.work
             .parts
             .iter()
             .zip(&self.trees)
@@ -2891,8 +2917,7 @@ impl Project {
                 }
                 p
             })
-            .collect();
-        split::assemble::assemble(&parts, params)
+            .collect()
     }
 
     /// The model as solid pieces per colour, in final millimetres, that fit
