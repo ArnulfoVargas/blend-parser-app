@@ -1495,9 +1495,9 @@ fn relief(ctx: &Ctx, m: &Manifold, hidden: &[u32], look: &Look) -> Option<Cut> {
             // With it off, the paint has to show.
             let gone: HashSet<u32> = faces_on(&part, ctx.model_id);
             let mut view = TriSoup::default();
-            for t in 0..s.tris.len() {
+            for (t, c) in soup.corners.iter().enumerate().take(s.tris.len()) {
                 if !gone.contains(&(t as u32)) {
-                    view.push(soup.corners[t], 0, t as u32);
+                    view.push(*c, 0, t as u32);
                 }
             }
             let bvh2 = Bvh::build(&view);
