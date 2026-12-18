@@ -351,7 +351,9 @@ impl<'a> Gluing<'a> {
         pairs: &[(usize, usize)],
         frame: &[usize],
     ) -> Self {
-        let tol = kit.voxel_mm * 0.5;
+        // Half a voxel; a split with no voxels (pieces that go together by
+        // hand) leaves its clearance between faces that are glued, up to 1 mm.
+        let tol = if kit.voxel_mm > 0.0 { kit.voxel_mm * 0.5 } else { 1.0 };
         let mut glue: Vec<(usize, Vec<[u32; 3]>)> = vec![];
         for &(m, f) in pairs {
             let faces = bp_core::kit::contact_faces(&kit.pieces[f], &kit.pieces[m], tol);
@@ -2122,7 +2124,15 @@ mod tests {
             (0..40)
                 .map(|i| {
                     let (positions, tris) = cuboid([0.0; 3], [28.0 + (i % 5) as f32 * 6.0, 22.0, 6.0]);
-                    Piece { slot: (i % 2) as u8, positions, tris, volume_mm3: 1.0, contacts: vec![] }
+                    Piece {
+                        slot: (i % 2) as u8,
+                        positions,
+                        tris,
+                        volume_mm3: 1.0,
+                        contacts: vec![],
+                        insert: None,
+                        after: vec![],
+                    }
                 })
                 .collect()
         };
@@ -2206,9 +2216,33 @@ mod tests {
         // A sliver: thinner than two lines of a 0.4 mm nozzle.
         let (pc, tc) = cuboid([20.0, 0.0, 0.0], [20.5, 20.0, 14.0]);
         let pieces = vec![
-            Piece { slot: 0, positions: pa, tris: ta, volume_mm3: 4000.0, contacts: vec![(1, 400.0), (2, 280.0)] },
-            Piece { slot: 1, positions: pb, tris: tb, volume_mm3: 1600.0, contacts: vec![(0, 400.0)] },
-            Piece { slot: 1, positions: pc, tris: tc, volume_mm3: 140.0, contacts: vec![(0, 280.0)] },
+            Piece {
+                slot: 0,
+                positions: pa,
+                tris: ta,
+                volume_mm3: 4000.0,
+                contacts: vec![(1, 400.0), (2, 280.0)],
+                insert: None,
+                after: vec![],
+            },
+            Piece {
+                slot: 1,
+                positions: pb,
+                tris: tb,
+                volume_mm3: 1600.0,
+                contacts: vec![(0, 400.0)],
+                insert: None,
+                after: vec![],
+            },
+            Piece {
+                slot: 1,
+                positions: pc,
+                tris: tc,
+                volume_mm3: 140.0,
+                contacts: vec![(0, 280.0)],
+                insert: None,
+                after: vec![],
+            },
         ];
         let kit = bp_core::kit::kit(
             Split {
@@ -2240,6 +2274,9 @@ mod tests {
                 mix: false,
                 contents: Default::default(),
                 pins: None,
+                method: Default::default(),
+                clearance_mm: 0.15,
+                exact_paint: false,
             },
             density_g_cm3: 1.24,
             flush: Default::default(),
@@ -2327,7 +2364,15 @@ mod tests {
                 if i + 1 < n {
                     contacts.push((i + 1, 100.0));
                 }
-                Piece { slot: (i % 2) as u8, positions, tris, volume_mm3: 1000.0, contacts }
+                Piece {
+                    slot: (i % 2) as u8,
+                    positions,
+                    tris,
+                    volume_mm3: 1000.0,
+                    contacts,
+                    insert: None,
+                    after: vec![],
+                }
             })
             .collect();
         bp_core::kit::kit(
@@ -2351,6 +2396,9 @@ mod tests {
                 mix: false,
                 contents: Default::default(),
                 pins: None,
+                method: Default::default(),
+                clearance_mm: 0.15,
+                exact_paint: false,
             },
             density_g_cm3: 1.24,
             flush: Default::default(),

@@ -180,6 +180,28 @@ def relink():
             img.user_remap(bpy.data.images.load(found, check_existing=True))
 
 
+def safe_fbx_lights():
+    """Blender 5.0's FBX importer stops at the first light: it sets
+    cycles.cast_shadow, which 5.0 no longer has. Lights print nothing, so a
+    light it cannot read becomes a plain one instead of failing the import."""
+    try:
+        from io_scene_fbx import import_fbx
+    except ImportError:
+        return
+    read = import_fbx.blen_read_light
+    if getattr(read, "safe", False):
+        return
+
+    def light(fbx_tmpl, fbx_obj, settings):
+        try:
+            return read(fbx_tmpl, fbx_obj, settings)
+        except AttributeError:
+            return bpy.data.lights.new(name="Light", type="POINT")
+
+    light.safe = True
+    import_fbx.blen_read_light = light
+
+
 def import_source():
     if EXT == ".blend":
         bpy.ops.wm.open_mainfile(filepath=SOURCE, load_ui=False, use_scripts=False)
@@ -192,6 +214,7 @@ def import_source():
         bpy.ops.wm.obj_import(filepath=SOURCE, forward_axis="NEGATIVE_Z", up_axis="Y")
     elif EXT == ".fbx":
         # Bundled since Blender 3.6. Fail explicitly if a custom build omits it.
+        safe_fbx_lights()
         bpy.ops.import_scene.fbx(filepath=SOURCE, use_image_search=False, use_anim=False)
     elif EXT in (".gltf", ".glb"):
         bpy.ops.import_scene.gltf(filepath=SOURCE)

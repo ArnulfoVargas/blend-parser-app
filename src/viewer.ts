@@ -5,7 +5,7 @@
 // labels over the canvas in step with the camera.
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import type { Hit, PaintResult, Plate, PreviewMesh, Summary, Vec3 } from "./api";
+import type { Hit, KitPiece, PaintResult, Plate, PreviewMesh, Summary, Vec3 } from "./api";
 import { SectionLine, planeFromStroke, strokeCrossesMesh, type LineError } from "./section-line";
 import { CutPreview, type CutExtent } from "./cut-preview";
 
@@ -148,6 +148,11 @@ export class Viewer {
   private tintMix = 1;
   /** What cutting a region out would make: its closing faces, and the pieces pulled out along their way off. */
   private regionView = new THREE.Group();
+  /** The colour kit's pieces, shown in place of the model while they are looked at. */
+  private kitView = new THREE.Group();
+  private kitPull = 0;
+  /** The assembled kit's diagonal, in preview units. */
+  private kitSize = 0;
   /** Triangles the bucket would fill, tinted with its colour until it applies or is cancelled. */
   private highlight: { tris: number[]; rgb: [number, number, number] } | null = null;
   private data: PreviewMesh | null = null;
@@ -291,6 +296,7 @@ export class Viewer {
     this.edgeLines.renderOrder = 25;
     this.scene.add(this.edgeLines);
     this.scene.add(this.regionView);
+    this.scene.add(this.kitView);
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8f86, 1.6));
     const key = new THREE.DirectionalLight(0xffffff, 1.6);
     key.position.set(0.6, -1, 1.4);
@@ -616,6 +622,7 @@ export class Viewer {
     const inside = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: cssColor("--color-ink-2"), side: THREE.BackSide }));
     this.mesh.add(inside);
     this.cutPreview.attach(geo);
+    this.mesh.visible = this.kitView.children.length === 0;
     this.scene.add(this.mesh);
     this.buildAnalysis();
     this.recolorAll();
@@ -968,6 +975,44 @@ export class Viewer {
         });
       }
     }
+    this.requestRender();
+  }
+
+  /**
+   * The colour kit's pieces in place of the model, each in its slot's colour;
+   * null brings the model back. Pieces are in mm, `scale` mm to a preview unit.
+   */
+  setKitPieces(pieces: KitPiece[] | null, scale = 1) {
+    for (const child of this.kitView.children) {
+      (child as THREE.Mesh).geometry.dispose();
+      ((child as THREE.Mesh).material as THREE.Material).dispose();
+    }
+    this.kitView.clear();
+    for (const p of pieces ?? []) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.BufferAttribute(p.positions.map((v) => v / scale), 3));
+      geo.setIndex(new THREE.BufferAttribute(p.index, 1));
+      geo.computeVertexNormals();
+      const [r, g, b] = this.palette[p.slot] ?? [200, 200, 200];
+      const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+        color: new THREE.Color().setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace), roughness: 0.7, metalness: 0, flatShading: true,
+      }));
+      // A piece comes out the way it went in, backwards; a body stays put.
+      const out = new THREE.Vector3(...p.insert).negate();
+      mesh.userData.out = out.lengthSq() > 0 ? out.normalize() : out;
+      this.kitView.add(mesh);
+    }
+    const box = new THREE.Box3().setFromObject(this.kitView);
+    this.kitSize = box.isEmpty() ? 0 : box.getSize(new THREE.Vector3()).length();
+    if (this.mesh) this.mesh.visible = !pieces;
+    this.setKitPull(this.kitPull);
+  }
+
+  /** How far the kit's pieces stand out of place: 0 assembled, 1 about half the model's size. */
+  setKitPull(pull: number) {
+    this.kitPull = pull;
+    const reach = this.kitSize * 0.5 * pull;
+    for (const child of this.kitView.children) child.position.copy(child.userData.out as THREE.Vector3).multiplyScalar(reach);
     this.requestRender();
   }
 

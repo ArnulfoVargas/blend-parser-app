@@ -412,8 +412,11 @@ impl Sheet {
                 let (a, b) = (fw - pw, fd - pd);
                 // The free rectangle's corner, or lined up with the load's front or
                 // left edge: anywhere inside it is free.
-                let xs = [f[0], self.load.map_or(f[0], |l| l[0].clamp(f[0], f[2] - pw))];
-                let ys = [f[1], self.load.map_or(f[1], |l| l[1].clamp(f[1], f[3] - pd))];
+                // `min` then `max`, not `clamp`: a piece that fills the rectangle
+                // within the 1e-4 allowed above leaves its far bound just under its
+                // near one, and `clamp` panics on that.
+                let xs = [f[0], self.load.map_or(f[0], |l| l[0].min(f[2] - pw).max(f[0]))];
+                let ys = [f[1], self.load.map_or(f[1], |l| l[1].min(f[3] - pd).max(f[1]))];
                 for x in xs {
                     for y in ys {
                         let r = [x, y, x + pw, y + pd];
@@ -650,8 +653,26 @@ fn assembly(pieces: &[Piece]) -> (Vec<Step>, Vec<Group>) {
     let mut steps = Vec::with_capacity(n);
     let mut out = Vec::with_capacity(groups.len());
     let mut placed = vec![false; n];
+    let mut groups = groups;
+    let mut group_of = group_of;
     for (g, &k) in order.iter().enumerate() {
-        let ids = &groups[k];
+        // A piece waiting for one of a group still to come goes with that
+        // group: built now, that piece would come after it, through its way.
+        let mut ids = std::mem::take(&mut groups[k]);
+        loop {
+            let late = ids.iter().enumerate().find_map(|(at, &i)| {
+                pieces[i]
+                    .after
+                    .iter()
+                    .find(|&&j| j < n && !placed[j] && !ids.contains(&j))
+                    .map(|&j| (at, i, group_of[j]))
+            });
+            let Some((at, i, to)) = late else { break };
+            ids.remove(at);
+            groups[to].push(i);
+            group_of[i] = to;
+        }
+        let ids = &ids;
         let mut joins: Vec<(usize, usize, f32)> = ids
             .iter()
             .flat_map(|&i| pieces[i].contacts.iter().map(move |c| (i, c.0, c.1)))
@@ -663,10 +684,14 @@ fn assembly(pieces: &[Piece]) -> (Vec<Step>, Vec<Group>) {
         let mut done = vec![false; n];
         let mut touch = vec![0.0f32; n];
         for _ in 0..ids.len() {
+            // A piece whose way in needs others in place first waits for them
+            // (unless nothing else can go, which a split never asks for).
+            let ready = |i: usize| pieces[i].after.iter().all(|&j| done[j] || placed[j] || !ids.contains(&j));
+            let any_ready = ids.iter().any(|&i| !done[i] && ready(i));
             let next = ids
                 .iter()
                 .copied()
-                .filter(|&i| !done[i])
+                .filter(|&i| !done[i] && (!any_ready || ready(i)))
                 .max_by(|&a, &b| {
                     // Ties go to the lower label, so equal pieces build in order.
                     touch[a]
@@ -764,7 +789,9 @@ fn clusters(pieces: &[Piece]) -> Vec<Vec<usize>> {
 
 /// The triangles of `a` lying on `b`'s surface, within `tol` mm: where glue goes.
 pub fn contact_faces(a: &Piece, b: &Piece, tol: f32) -> Vec<usize> {
-    let cell = tol.max(1e-3) * 4.0;
+    // Cells about the size of the faces: a cell as small as a tight
+    // tolerance puts each face into millions of them.
+    let cell = (tol * 4.0).max(0.5);
     let key = |p: Vec3| p.map(|x| (x / cell).floor() as i32);
     let mut grid: HashMap<[i32; 3], Vec<usize>> = HashMap::new();
     for (t, tri) in b.tris.iter().enumerate() {
@@ -830,7 +857,7 @@ mod tests {
         use crate::split::tests::cuboid;
         let piece = |lo, hi| {
             let (positions, tris) = cuboid(lo, hi);
-            Piece { slot: 0, positions, tris, volume_mm3: 1.0, contacts: vec![] }
+            Piece { slot: 0, positions, tris, volume_mm3: 1.0, contacts: vec![], insert: None, after: vec![] }
         };
         let mut open = piece([0.0; 3], [20.0; 3]);
         open.tris.pop();
@@ -859,7 +886,7 @@ mod tests {
     fn piece(slot: u8, lo: Vec3, hi: Vec3, contacts: Vec<(usize, f32)>) -> Piece {
         let (positions, tris) = cuboid(lo, hi);
         let s = geom::sub(hi, lo);
-        Piece { slot, positions, tris, volume_mm3: s[0] * s[1] * s[2], contacts }
+        Piece { slot, positions, tris, volume_mm3: s[0] * s[1] * s[2], contacts, insert: None, after: vec![] }
     }
 
     #[test]

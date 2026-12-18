@@ -83,6 +83,7 @@ pub fn open(path: &str, store: &Store) -> CmdResult<Document> {
         offset_mm: s.offset_mm,
         filaments: s.filaments.into_iter().collect(),
         kit: s.kit,
+        kit_cache: None,
     })
 }
 
@@ -131,7 +132,11 @@ mod tests {
                     ..Default::default()
                 },
                 pins: Some(bp_3mf::project_file::KitPins { diameter_mm: 4.0, depth_mm: 3.0, clearance_mm: 0.2 }),
+                method: bp_3mf::project_file::KitMethod::Voxel,
+                clearance_mm: 0.25,
+                exact_paint: true,
             }),
+            kit_cache: None,
         }
     }
 

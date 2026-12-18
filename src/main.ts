@@ -21,8 +21,12 @@ import {
   type Filament,
   type Filaments,
   type KitContents,
+  type KitMethod,
   type KitPins,
+  type KitOptions,
+  type KitPreview,
   type KitProgress,
+  type KitResult,
   type PlatePrefs,
   type PrinterProfile,
   type Printers,
@@ -890,6 +894,8 @@ function renderImportWarnings(s: Summary) {
 
 function render(s: Summary) {
   summary = s;
+  // The pieces on show were cut from the model as it was.
+  closeKitView();
   viewer.setCutParts(s.parts);
   cutPanel.update(s);
   queueCutReview();
@@ -1804,12 +1810,15 @@ async function openFile(path: string, extras: string[] = []) {
   try {
     previousSwaps = null;
     measured = [];
-    render(await api.openBlend(path, added));
+    const opened = await api.openBlend(path, added);
+    render(opened);
     projectPath = null;
     dirty = false;
     setSection(null);
     await reloadMesh(true);
     setState("ready");
+    // Restoring the file's own size is one click away in the size panel.
+    if (opened.fittedOnImport) toast(t("size.fittedOnImport", { size: dims(opened.size.targetMm, 1) }), "ok");
     // Start both panels at the top once layout has settled.
     requestAnimationFrame(() => setTimeout(() => document.querySelectorAll<HTMLElement>(".side, .ams").forEach((el) => el.scrollTo({ top: 0 })), 60));
   } catch (e) {
@@ -2051,10 +2060,18 @@ $("#export-pieces").addEventListener("click", () => {
 const zipDialog = $<HTMLDialogElement>("#zip-dialog");
 
 /** The core's colour only matters when colours stop short of the centre. */
+const kitMethod = (): KitMethod => ($<HTMLSelectElement>("#kit-method").value === "voxel" ? "voxel" : "assemble");
 const syncCore = () => {
-  $<HTMLElement>("#core-field").hidden = !(Number($<HTMLInputElement>("#depth").value) > 0);
+  // Inlays always sit in a body of one colour; voxels only have a core when colours stop short of the middle.
+  const assemble = kitMethod() === "assemble";
+  $<HTMLElement>("#core-field").hidden = !(assemble || Number($<HTMLInputElement>("#depth").value) > 0);
+  $<HTMLElement>("#voxel-field").hidden = assemble;
+  $<HTMLElement>("#kit-gap-field").hidden = !assemble;
+  $<HTMLElement>("#kit-exact-field").hidden = !assemble;
+  $("#depth-help").textContent = t(assemble ? "zip.depthHelpAssemble" : "zip.depthHelp");
 };
 $("#depth").addEventListener("input", syncCore);
+$("#kit-method").addEventListener("change", syncCore);
 const syncPins = () => {
   $<HTMLElement>("#pin-sizes").hidden = !$<HTMLInputElement>("#zip-pins").checked;
 };
@@ -2120,6 +2137,9 @@ $("#open-zip").addEventListener("click", () => {
   // The document remembers how its kit was last cut, project files included.
   const last = summary.kit;
   if (last) {
+    $<HTMLSelectElement>("#kit-method").value = last.method ?? "assemble";
+    $<HTMLInputElement>("#kit-gap").value = String(last.clearanceMm ?? 0.15);
+    $<HTMLInputElement>("#kit-exact").checked = last.exactPaint ?? false;
     $<HTMLSelectElement>("#voxel").value = String(last.voxelMm);
     $<HTMLInputElement>("#depth").value = String(last.depthMm);
     $<HTMLInputElement>("#min-piece").value = String(last.minPieceMm3);
@@ -2154,7 +2174,7 @@ const showKitProgress = (p: KitProgress) => {
   const pct = counted ? Math.round((100 * p.done) / p.total) : 0;
   $("#kit-stage").textContent = counted
     ? t(`zip.stage.${p.stage}Of` as Key, { done: p.done, total: p.total })
-    : t(`zip.stage.${p.stage}` as Key);
+    : t(`zip.stage.${p.stage}` as Key, { count: p.done, n: p.done });
   meter.toggleAttribute("data-indeterminate", !counted);
   if (counted) meter.setAttribute("aria-valuenow", String(pct));
   else meter.removeAttribute("aria-valuenow");
@@ -2171,55 +2191,93 @@ kitProgress.addEventListener("cancel", (e) => {
   $<HTMLButtonElement>("#kit-cancel").click();
 });
 
-$("#export-zip").addEventListener("click", async () => {
-  if (!summary) return;
+/** The kit settings as the dialog has them; null, with the wrong field focused, when they cannot be used. */
+function kitOptions(): KitOptions | null {
   const depth = $<HTMLInputElement>("#depth");
   const minPiece = $<HTMLInputElement>("#min-piece");
   const depthMm = Number(depth.value);
   const minPieceMm3 = Number(minPiece.value);
+  const gap = $<HTMLInputElement>("#kit-gap");
+  const clearanceMm = Number(gap.value);
+  const method = kitMethod();
   const depthOk = depth.value !== "" && depthMm >= 0 && depthMm <= 50;
   const minOk = minPiece.value !== "" && minPieceMm3 >= 0 && minPieceMm3 <= 10000;
+  const gapOk = method !== "assemble" || (gap.value !== "" && clearanceMm >= 0 && clearanceMm <= 1);
   depth.setAttribute("aria-invalid", String(!depthOk));
   minPiece.setAttribute("aria-invalid", String(!minOk));
-  if (!depthOk || !minOk) {
-    (depthOk ? minPiece : depth).focus();
-    return;
+  gap.setAttribute("aria-invalid", String(!gapOk));
+  if (!depthOk || !minOk || !gapOk) {
+    (!depthOk ? depth : !minOk ? minPiece : gap).focus();
+    return null;
   }
   const pins = pinOptions();
-  if (pins === undefined) return;
+  if (pins === undefined) return null;
   const contents = zipContents();
   if (!(contents.threeMf || contents.guide || contents.text || contents.stl !== "none")) {
     syncZipContents();
     $<HTMLInputElement>("#zip-3mf").focus();
-    return;
+    return null;
   }
   const core = $<HTMLSelectElement>("#core").value;
-  const options = {
+  return {
     voxelMm: Number($<HTMLSelectElement>("#voxel").value),
     depthMm,
-    coreSlot: depthMm > 0 && core !== "" ? Number(core) : null,
+    coreSlot: (method === "assemble" || depthMm > 0) && core !== "" ? Number(core) : null,
     minPieceMm3,
     mix: $<HTMLInputElement>("#zip-mix").checked,
     contents,
     pins,
+    method,
+    clearanceMm: method === "assemble" ? clearanceMm : 0.15,
+    exactPaint: method === "assemble" && $<HTMLInputElement>("#kit-exact").checked,
   };
-  zipDialog.close();
-  if (!(await confirmOversize())) return;
-  const suffix = currentLang() === "en" ? "_pieces.zip" : "_piezas.zip";
-  const path = await save({ defaultPath: summary.fileName.replace(MODEL_EXT, suffix), filters: [{ name: "ZIP", extensions: ["zip"] }] });
-  if (!path) return;
-  $<HTMLButtonElement>("#kit-cancel").disabled = false;
+}
+
+/** Runs a kit job behind the progress dialog, which can cancel it. */
+async function withKitProgress<T>(preview: boolean, job: () => Promise<T>): Promise<T> {
+  $("#h-kit-progress").textContent = t(preview ? "zip.previewProgressTitle" : "zip.progressTitle");
+  $("#kit-progress-help").hidden = preview;
+  const cancel = $<HTMLButtonElement>("#kit-cancel");
+  cancel.textContent = t(preview ? "common.cancel" : "zip.cancel");
+  cancel.disabled = false;
   showKitProgress({ stage: "split", done: 0, total: 0 });
   kitProgress.showModal();
   const unlisten = await listen<KitProgress>("kitProgress", (e) => showKitProgress(e.payload));
   app.classList.add("is-working");
   try {
-    const r = await api.exportColorZip(path, options, currentLang());
-    lastKit = { pieces: r.pieces, bytes: r.bytes, quality: contents.quality };
+    return await job();
+  } finally {
+    unlisten();
+    app.classList.remove("is-working");
+    kitProgress.close();
+  }
+}
+
+/** What the split did with the paint, said whenever it is worth a look. */
+const kitNotes = (r: KitPreview | KitResult, method: KitMethod | undefined) =>
+  [
+    r.dropped && method !== "assemble" ? t("zip.dropped", { count: r.dropped, n: r.dropped }) : "",
+    // Paint no inlay could reach stays the body's colour; a few mm² of ragged border is not worth a word.
+    r.lostMm2 >= 20 ? t("zip.lost", { area: Math.round(r.lostMm2) }) : "",
+    r.solidifiedMm !== null ? t("zip.solidified", { mm: r.solidifiedMm.toFixed(2) }) : "",
+  ].filter(Boolean);
+
+async function exportKit(options: KitOptions) {
+  if (!summary || !(await confirmOversize())) return;
+  const suffix = currentLang() === "en" ? "_pieces.zip" : "_piezas.zip";
+  const path = await save({ defaultPath: summary.fileName.replace(MODEL_EXT, suffix), filters: [{ name: "ZIP", extensions: ["zip"] }] });
+  if (!path) return;
+  try {
+    const r = await withKitProgress(false, () => api.exportColorZip(path, options, currentLang()));
+    lastKit = { pieces: r.pieces, bytes: r.bytes, quality: options.contents.quality };
     const done = [
       t("zip.saved", { count: r.pieces, n: r.pieces, plates: r.plates, path, size: size(r.bytes) }),
+      r.planeCuts || r.inlays ? t("zip.assembled", { cuts: r.planeCuts, inlays: r.inlays }) : "",
       r.pins ? t("zip.pinsMade", { count: r.pins, n: r.pins }) : "",
       r.unpinned ? t("zip.unpinned", { count: r.unpinned, n: r.unpinned }) : "",
+      // Mended as it is: worth knowing, nothing to look at.
+      r.repaired && r.solidifiedMm === null ? t("zip.repaired") : "",
+      r.glued ? t("zip.glued", { count: r.glued, n: r.glued }) : "",
     ]
       .filter(Boolean)
       .join(" ");
@@ -2227,18 +2285,93 @@ $("#export-zip").addEventListener("click", async () => {
     const notes = [
       r.oversize ? t("zip.oversize", { count: r.oversize, n: r.oversize }) : "",
       r.review > r.oversize ? t("zip.review", { count: r.review, n: r.review }) : "",
-      r.dropped ? t("zip.dropped", { count: r.dropped, n: r.dropped }) : "",
+      ...kitNotes(r, options.method),
     ].filter(Boolean);
     toast([done, ...notes].join(" "), notes.length ? "error" : "ok");
   } catch (e) {
     // Cancelling is the user's choice, not an error; nothing was written.
     if (isAppError(e) && e.key === "error.kitCancelled") toast(t("zip.cancelled"), "ok");
     else toast(errText(e), "error");
-  } finally {
-    unlisten();
-    app.classList.remove("is-working");
-    kitProgress.close();
   }
+}
+
+$("#export-zip").addEventListener("click", async () => {
+  if (!summary) return;
+  const options = kitOptions();
+  if (!options) return;
+  zipDialog.close();
+  await exportKit(options);
+});
+
+// ---------------------------------------------------------------- kit preview
+
+const kitView = $<HTMLElement>("#kit-view");
+/** The settings the pieces on show were cut with: exporting with them reuses the pieces. */
+let kitShown: KitOptions | null = null;
+
+/** Back to the model, when the pieces are on show. */
+function closeKitView() {
+  if (!kitShown) return;
+  kitShown = null;
+  kitView.hidden = true;
+  viewer.setKitPieces(null);
+}
+
+$("#preview-zip").addEventListener("click", async () => {
+  if (!summary) return;
+  const options = kitOptions();
+  if (!options) return;
+  zipDialog.close();
+  try {
+    const r = await withKitProgress(true, () => api.previewColorKit(options));
+    const pieces = await api.colorKitMesh();
+    if (!summary) return;
+    setTool("orbit");
+    kitShown = options;
+    viewer.setKitPieces(pieces, summary.size.previewScale);
+    viewer.setKitPull(Number($<HTMLInputElement>("#kit-pull").value));
+    const parts = [t("zip.previewPieces", { count: r.pieces, n: r.pieces })];
+    if (r.planeCuts || r.inlays) parts.push(t("zip.assembled", { cuts: r.planeCuts, inlays: r.inlays }));
+    if (r.pins) parts.push(t("zip.pinsMade", { count: r.pins, n: r.pins }));
+    if (r.repaired && r.solidifiedMm === null) parts.push(t("zip.repaired"));
+    if (r.glued) parts.push(t("zip.glued", { count: r.glued, n: r.glued }));
+    $("#kit-view-sum").textContent = parts.join(" ");
+    const notes = kitNotes(r, options.method);
+    $("#kit-view-notes").replaceChildren(...notes.map((n) => Object.assign(document.createElement("li"), { textContent: n })));
+    $("#kit-view-notes").hidden = !notes.length;
+    // How many pieces of each colour.
+    const bySlot = new Map<number, number>();
+    for (const p of pieces) bySlot.set(p.slot, (bySlot.get(p.slot) ?? 0) + 1);
+    $("#kit-view-keys").replaceChildren(
+      ...[...bySlot].sort((a, b) => a[0] - b[0]).map(([slot, n]) => {
+        const li = document.createElement("li");
+        const sw = document.createElement("i");
+        sw.style.background = summary?.slots[slot]?.hex ?? "#c8c8c8";
+        li.append(sw, `${t("slot.name", { n: slot + 1 })} · ${t("zip.previewPieces", { count: n, n })}`);
+        return li;
+      }),
+    );
+    kitView.hidden = false;
+    viewer.frameAll();
+  } catch (e) {
+    if (isAppError(e) && e.key === "error.kitCancelled") toast(t("zip.previewCancelled"), "ok");
+    else toast(errText(e), "error");
+  }
+});
+$("#kit-pull").addEventListener("input", (e) => viewer.setKitPull(Number((e.target as HTMLInputElement).value)));
+$("#kit-view-close").addEventListener("click", closeKitView);
+$("#kit-view-edit").addEventListener("click", () => {
+  closeKitView();
+  zipDialog.showModal();
+});
+$("#kit-view-export").addEventListener("click", async () => {
+  const options = kitShown;
+  if (!options) return;
+  closeKitView();
+  await exportKit(options);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && kitShown && !document.querySelector("dialog[open]")) closeKitView();
 });
 
 async function exportColourShells(format: "zip" | "3mf") {
@@ -3148,6 +3281,7 @@ function leaveTool(from: Tool, to: Tool) {
 }
 
 function setTool(tool: Tool) {
+  if (tool !== "orbit") closeKitView();
   leaveTool((app.dataset.tool as Tool) ?? "orbit", tool);
   if (tool === "clip") clipStart();
   app.dataset.tool = tool;

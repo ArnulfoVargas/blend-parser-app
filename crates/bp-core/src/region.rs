@@ -32,6 +32,12 @@ pub enum Closure {
     /// Each border loop closed with a fan to its centre, moved `depth` into the part
     /// along the region's mean normal (negative bulges it outwards).
     Cap { depth: f32 },
+    /// As the colour kit cuts a colour: a whole part cut off where the
+    /// region's border is flat, otherwise an inlay with straight walls `depth`
+    /// deep that slides out one way, `clearance` smaller than its pocket. In
+    /// millimetres of the final size, whatever the part's units. With no
+    /// clearance the pieces rebuild the part exactly.
+    Inlay { depth: f32, clearance: f32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +58,10 @@ pub enum RegionError {
     Clearance { count: usize },
     /// The pieces would take more room than the part had: they overlap somewhere.
     Overlap,
+    /// An inlay needs a closed part to cut from.
+    NotClosed,
+    /// No inlay or flat cut reaches the region: it is hidden (in a fold) or too thin to print.
+    Unreachable,
 }
 
 /// A result part and, for each of its triangles, the triangle of the input it
@@ -85,6 +95,9 @@ type Tri = ([u32; 3], [u32; 3], u16);
 /// Splits `part` into the triangles marked in `selected` and the rest, each
 /// closed with `closure`. Corners at the same position count as one.
 pub fn split(part: &Part, selected: &[bool], closure: Closure) -> Result<Split, RegionError> {
+    if let Closure::Inlay { depth, clearance } = closure {
+        return split_inlays(part, selected, depth, clearance, 1.0);
+    }
     let n = part.tris.len();
     let is_selected = |t: usize| selected.get(t).copied().unwrap_or(false);
     if !(0..n).any(is_selected) {
@@ -298,6 +311,8 @@ pub fn split(part: &Part, selected: &[bool], closure: Closure) -> Result<Split, 
                 }
             }
         }
+        // Cut by `split_inlays` before any of this.
+        Closure::Inlay { .. } => unreachable!(),
         Closure::Cap { depth } => {
             let mut soup = TriSoup::default();
             for (ti, t) in tris.iter().enumerate() {
@@ -381,6 +396,110 @@ pub fn split(part: &Part, selected: &[bool], closure: Closure) -> Result<Split, 
     regions.sort_by_key(|(p, _)| std::cmp::Reverse(p.part.tris.len()));
     let (regions, directions) = regions.into_iter().unzip();
     Ok(Split { rest, regions, closure: closing.into_iter().map(|t| corners(t, &positions)).collect(), directions })
+}
+
+/// [`Closure::Inlay`]: the selection cut out with the colour kit's split
+/// ([`crate::split::assemble`]), on `part` in units of `mm` millimetres.
+/// Every piece's triangle on the surface keeps the texture of the triangle
+/// it lies on, a cut face that of the surface nearest to it.
+pub fn split_inlays(part: &Part, selected: &[bool], depth: f32, clearance: f32, mm: f32) -> Result<Split, RegionError> {
+    use crate::split::assemble::{self, AssembleError, AssembleParams, Watch};
+    if !(0..part.tris.len()).any(|t| selected.get(t).copied().unwrap_or(false)) {
+        return Err(RegionError::Empty);
+    }
+    let painted = crate::split::Painted {
+        positions: part.positions.iter().map(|&v| geom::scale(v, mm)).collect(),
+        tris: part.tris.clone(),
+        labels: (0..part.tris.len()).map(|t| u8::from(selected.get(t).copied().unwrap_or(false))).collect(),
+    };
+    let params = AssembleParams {
+        depth_mm: depth,
+        clearance_mm: clearance,
+        // The region is what is asked for: keep every bit of it.
+        min_piece_mm3: 0.5,
+        core_slot: Some(0),
+        ..Default::default()
+    };
+    let (split, _, origins) =
+        assemble::assemble_closed(std::slice::from_ref(&painted), params, &Watch::NONE).map_err(|e| match e {
+            AssembleError::Open => RegionError::NotClosed,
+            _ => RegionError::Empty,
+        })?;
+    // Where a new face takes its texture from: the nearest surface.
+    let mut soup = TriSoup::default();
+    for t in 0..part.tris.len() {
+        soup.push(part.corners(t), 0, t as u32);
+    }
+    let bvh = Bvh::build(&soup);
+    let mut uv: Vec<Vec<[f32; 2]>> = part.uv_layers.iter().map(|_| vec![]).collect();
+    let mut color: Vec<Vec<[f32; 3]>> = part.color_layers.iter().map(|_| vec![]).collect();
+    let mut rest: Vec<(Tri, Option<u32>)> = vec![];
+    let mut closing: Vec<[Vec3; 3]> = vec![];
+    // Each region's triangles and the way it comes out.
+    type Faces = Vec<(Tri, Option<u32>)>;
+    let mut regions: Vec<(Faces, Vec3)> = vec![];
+    let mut positions: Vec<Vec3> = vec![];
+    for (piece, origin) in split.pieces.iter().zip(&origins) {
+        let base = positions.len() as u32;
+        positions.extend(piece.positions.iter().map(|&v| geom::scale(v, 1.0 / mm)));
+        let mut tris = Vec::with_capacity(piece.tris.len());
+        let mut facing = [0.0f32; 3];
+        for (t, &o) in piece.tris.iter().zip(origin) {
+            let corners = t.map(|v| positions[(base + v) as usize]);
+            let on = (o != u32::MAX).then_some(o);
+            let from = match on {
+                Some(o) => o as usize,
+                None => {
+                    let c = geom::scale(geom::add(geom::add(corners[0], corners[1]), corners[2]), 1.0 / 3.0);
+                    bvh.nearest(&soup, c).map_or(0, |(i, _)| i as usize)
+                }
+            };
+            if on.is_some() {
+                facing = geom::add(
+                    facing,
+                    geom::cross(geom::sub(corners[1], corners[0]), geom::sub(corners[2], corners[0])),
+                );
+            }
+            // Each corner's texture coordinates where it lies on the source triangle.
+            let src_loops = part.tri_loops[from];
+            let src = part.corners(from);
+            let first = uv.first().map_or(color.first().map_or(0, Vec::len), Vec::len) as u32;
+            for p in corners {
+                let b = geom::closest_on_triangle(p, &src);
+                for (layer, out) in part.uv_layers.iter().zip(&mut uv) {
+                    let q = src_loops.map(|l| layer.get(l as usize).copied().unwrap_or_default());
+                    out.push(std::array::from_fn(|i| q[0][i] * b[0] + q[1][i] * b[1] + q[2][i] * b[2]));
+                }
+                for (layer, out) in part.color_layers.iter().zip(&mut color) {
+                    let q = src_loops.map(|l| layer.get(l as usize).copied().unwrap_or_default());
+                    out.push(std::array::from_fn(|i| q[0][i] * b[0] + q[1][i] * b[1] + q[2][i] * b[2]));
+                }
+            }
+            let loops = [first, first + 1, first + 2];
+            let source = part.tri_source.get(from).copied().unwrap_or(0);
+            tris.push(((t.map(|v| base + v), loops, source), on));
+            if piece.slot == 0 && on.is_none() {
+                closing.push(corners);
+            }
+        }
+        if piece.slot == 0 {
+            rest.extend(tris);
+        } else {
+            // The way it comes out: back along its way in, or the way its outside faces.
+            let out = piece.insert.map_or(geom::normalize(facing), |d| geom::scale(d, -1.0));
+            regions.push((tris, out));
+        }
+    }
+    if regions.is_empty() {
+        return Err(RegionError::Unreachable);
+    }
+    // Every corner has its own loop, numbered as pushed.
+    let with_loops = Part { uv_layers: uv, color_layers: color, ..part.clone() };
+    let build = |tris: Vec<(Tri, Option<u32>)>| piece(&with_loops, &positions, tris);
+    let mut regions: Vec<(Piece, Vec3)> = regions.into_iter().map(|(t, d)| (build(t), d)).collect();
+    regions.sort_by_key(|(p, _)| std::cmp::Reverse(p.part.tris.len()));
+    let (regions, directions) = regions.into_iter().unzip();
+    Ok(Split { rest: build(rest), regions, closure: closing, directions })
 }
 
 /// The triangles as a part of their own: only the vertices they use, the input's materials and corners.
@@ -636,5 +755,35 @@ pub(crate) mod tests {
         let got = connected(&part, &seed);
         assert_eq!(got.iter().filter(|&&s| s).count(), 12);
         assert!(got[..12].iter().all(|&s| s));
+    }
+
+    #[test]
+    fn an_inlay_region_rebuilds_the_part_and_keeps_its_texture() {
+        let part = grid_box([0.0; 3], [10.0; 3], 10);
+        // A square on top.
+        let selected: Vec<bool> = (0..part.tris.len())
+            .map(|t| {
+                let c = part.corners(t);
+                c.iter().all(|p| p[2] > 9.99 && (3.0..=7.0).contains(&p[0]) && (3.0..=7.0).contains(&p[1]))
+            })
+            .collect();
+        let s = split_inlays(&part, &selected, 2.0, 0.0, 1.0).unwrap();
+        assert_eq!(s.regions.len(), 1);
+        assert!(s.rest.closed && s.regions[0].closed);
+        // 4 × 4 × 2, and the rest is the box less exactly that.
+        assert!((s.regions[0].volume - 32.0).abs() < 0.05, "{}", s.regions[0].volume);
+        assert!((s.rest.volume + s.regions[0].volume - 1000.0).abs() < 0.05);
+        // It comes out upwards; its faces have texture corners of their own.
+        assert!(s.directions[0][2] > 0.999);
+        let p = &s.regions[0].part;
+        assert!(p.tri_loops.iter().flatten().all(|&l| (l as usize) < p.uv_layers[0].len()));
+        assert!(!s.closure.is_empty());
+        // Nothing selected is said as such; a part with a hole is capped and cut as it is.
+        assert_eq!(split_inlays(&part, &vec![false; part.tris.len()], 2.0, 0.0, 1.0).unwrap_err(), RegionError::Empty);
+        let mut open = part.clone();
+        open.tris.truncate(open.tris.len() - 2);
+        let sel = &selected[..open.tris.len()];
+        let s = split_inlays(&open, sel, 2.0, 0.0, 1.0).unwrap();
+        assert!((s.rest.volume + s.regions[0].volume - 1000.0).abs() < 0.05);
     }
 }

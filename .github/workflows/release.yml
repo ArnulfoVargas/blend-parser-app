@@ -84,7 +84,7 @@ jobs:
           - platform: ubuntu-22.04
             args: ''
             target: ''
-          - platform: macos-14
+          - platform: macos-15
             args: '--target aarch64-apple-darwin'
             target: aarch64-apple-darwin
           - platform: macos-15-intel

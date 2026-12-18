@@ -2871,6 +2871,55 @@ impl Project {
         pieces
     }
 
+    /// The model as one-colour pieces in final millimetres that go together
+    /// by hand: whole parts cut off at flat colour borders and inlays that
+    /// slide straight into their pockets (see [`split::assemble`]). The
+    /// painted borders are followed leaf by leaf, as painted.
+    pub fn assemble_by_color(
+        &self,
+        params: split::assemble::AssembleParams,
+    ) -> Result<(Split, split::assemble::AssembleReport), split::assemble::AssembleError> {
+        self.assemble_by_color_watched(params, &split::assemble::Watch::NONE)
+    }
+
+    /// [`Self::assemble_by_color`], telling `w` how far it has got.
+    pub fn assemble_by_color_watched(
+        &self,
+        params: split::assemble::AssembleParams,
+        w: &split::assemble::Watch,
+    ) -> Result<(Split, split::assemble::AssembleReport), split::assemble::AssembleError> {
+        split::assemble::assemble_watched(&self.painted_mm(), params, w)
+    }
+
+    /// A hash of the shape and paint a colour split starts from: equal
+    /// hashes cut into equal pieces.
+    pub fn paint_fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for p in self.painted_mm() {
+            p.positions.iter().flatten().for_each(|x| x.to_bits().hash(&mut h));
+            p.tris.hash(&mut h);
+            p.labels.hash(&mut h);
+        }
+        h.finish()
+    }
+
+    /// Every part as a painted surface in final millimetres.
+    pub fn painted_mm(&self) -> Vec<split::Painted> {
+        self.work
+            .parts
+            .iter()
+            .zip(&self.trees)
+            .map(|(part, nodes)| {
+                let mut p = split::painted(part, nodes);
+                for v in &mut p.positions {
+                    *v = geom::scale(*v, self.scale);
+                }
+                p
+            })
+            .collect()
+    }
+
     /// The model as solid pieces per colour, in final millimetres, that fit
     /// back together into the whole part.
     pub fn split_by_color(&self, params: SplitParams) -> Split {

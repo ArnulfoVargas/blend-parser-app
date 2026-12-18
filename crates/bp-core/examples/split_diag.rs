@@ -353,6 +353,8 @@ fn run(name: &str, model: &Mesh, label: &(dyn Fn(Vec3) -> u8 + Sync), params: Sp
                 tris: p.tris.clone(),
                 volume_mm3: 0.0,
                 contacts: vec![],
+                insert: None,
+                after: vec![],
             }],
             voxel_mm: r.voxel_mm,
             ..Default::default()

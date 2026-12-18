@@ -448,6 +448,19 @@
           <label class="cut-guide-snap"><span data-i18n="cut.snap">Snap</span><select id="cut-snap" data-i18n-attr="aria-label:cut.snap"><option value="1">1&deg;</option><option value="5">5&deg;</option><option value="15" selected>15&deg;</option><option value="45">45&deg;</option></select></label>
         </div>
         <div class="cut-kept"><span id="cut-side"></span><button type="button" id="cut-flip" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16m-4-4 4 4-4 4M20 16H4m4-4-4 4 4 4"/></svg><span data-i18n="cut.flip">Flip</span></button><button type="button" id="cut-both" aria-pressed="false" data-i18n="cut.bothChoice">Both</button></div>
+        <section class="kit-view" id="kit-view" aria-labelledby="h-kit-view" hidden>
+          <h3 id="h-kit-view" data-i18n="zip.previewTitle">Piezas del kit</h3>
+          <p id="kit-view-sum" aria-live="polite"></p>
+          <ul class="kit-view__notes" id="kit-view-notes" hidden></ul>
+          <ul class="kit-view__keys" id="kit-view-keys"></ul>
+          <label class="kit-view__pull"><span data-i18n="zip.previewPull">Separar piezas</span><input class="range" id="kit-pull" type="range" min="0" max="1" step="0.01" value="0.35"></label>
+          <p class="help" data-i18n="zip.previewHelp"></p>
+          <div class="kit-view__actions">
+            <button class="btn btn--quiet btn--sm" type="button" id="kit-view-close" data-i18n="zip.previewClose">Volver al modelo</button>
+            <button class="btn btn--quiet btn--sm" type="button" id="kit-view-edit" data-i18n="zip.previewEdit">Cambiar ajustes</button>
+            <button class="btn btn--primary btn--sm" type="button" id="kit-view-export" data-i18n="zip.export">Exportar .zip</button>
+          </div>
+        </section>
         <div class="banner" id="fit-banner" hidden>
           <p data-bind="fitBanner"></p>
           <button class="btn btn--quiet btn--sm" type="button" id="fit" data-i18n="size.fit">Ajustar a la placa</button>
@@ -646,6 +659,7 @@
               <div class="seg seg--sm" role="group" data-i18n-attr="aria-label:reg.closure">
                 <button type="button" id="reg-shell" aria-pressed="true" data-i18n-attr="title:reg.shellDesc"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18v14H3z"/><path d="M8 6v4h8V6" class="fill"/><path d="M8 10h8" class="accent"/></svg><span data-i18n="reg.shellTitle">Shell</span></button>
                 <button type="button" id="reg-cap" aria-pressed="false" data-i18n-attr="title:reg.capDesc"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18v14H3z"/><path d="m8 6 4 6 4-6" class="fill"/><path d="m8 6 4 6 4-6" class="accent"/></svg><span data-i18n="reg.capTitle">Cap</span></button>
+                <button type="button" id="reg-inlay" aria-pressed="false" data-i18n-attr="title:reg.inlayDesc"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18v14H3z"/><path d="M8 6v6h8V6" class="fill"/><path d="M8 3v9M16 3v9" class="accent"/></svg><span data-i18n="reg.inlayTitle">Inlay</span></button>
               </div>
               <label class="reg-field reg-range"><span id="reg-mm-label"></span><input class="range" id="reg-mm-range" type="range" min="0.4" max="10" step="0.1" value="2" aria-hidden="true" tabindex="-1"><span class="unit-input"><input class="input" id="reg-mm" type="number" inputmode="decimal" min="0.1" max="50" step="0.1" value="2"><span aria-hidden="true">mm</span></span></label>
               <details class="reg-more" id="reg-more">
@@ -817,6 +831,23 @@
       <h2 id="h-zip" data-i18n="zip.title">Exportar por color</h2>
       <p class="help" data-i18n="zip.help"></p>
       <div class="field">
+        <label for="kit-method" data-i18n="zip.method">Cómo dividir</label>
+        <select class="select" id="kit-method" aria-describedby="kit-method-help">
+          <option value="assemble" selected data-i18n="zip.methodAssemble">Para armar a mano: cortes planos e incrustaciones</option>
+          <option value="voxel" data-i18n="zip.methodVoxel">Por vóxeles: uniones que siguen la pintura</option>
+        </select>
+        <p class="help" id="kit-method-help" data-i18n="zip.methodHelp"></p>
+      </div>
+      <div class="field" id="kit-gap-field">
+        <label for="kit-gap" data-i18n="zip.gap">Holgura de las incrustaciones</label>
+        <div class="field__unit"><input class="input" id="kit-gap" type="number" inputmode="decimal" min="0" max="1" step="0.05" value="0.15" aria-describedby="kit-gap-help"><span>mm</span></div>
+        <p class="help" id="kit-gap-help" data-i18n="zip.gapHelp"></p>
+      </div>
+      <div class="field" id="kit-exact-field">
+        <label class="check"><input type="checkbox" id="kit-exact" aria-describedby="kit-exact-help"><span data-i18n="zip.exactPaint">Toda la pintura, aunque algunas piezas se peguen en su sitio</span></label>
+        <p class="help" id="kit-exact-help" data-i18n="zip.exactPaintHelp"></p>
+      </div>
+      <div class="field" id="voxel-field">
         <label for="voxel" data-i18n="zip.detail">Detalle de las uniones</label>
         <select class="select" id="voxel">
           <option value="0.3" data-i18n="zip.detailFine">Fino, 0,3 mm (más lento)</option>
@@ -898,6 +929,7 @@
       </details>
       <div class="dialog__actions">
         <button class="btn btn--quiet" type="submit" value="cancel" data-i18n="common.cancel">Cancelar</button>
+        <button class="btn" type="button" id="preview-zip" data-i18n="zip.preview">Vista previa</button>
         <button class="btn btn--primary" type="button" id="export-zip" data-i18n="zip.export">Exportar .zip</button>
       </div>
     </form>
@@ -908,7 +940,7 @@
       <h2 id="h-kit-progress" data-i18n="zip.progressTitle">Exportando por color</h2>
       <p id="kit-stage" aria-live="polite"></p>
       <div class="meter" role="progressbar" aria-labelledby="kit-stage" aria-valuemin="0" aria-valuemax="100" id="kit-meter"><span></span></div>
-      <p class="help" data-i18n="zip.progressHelp"></p>
+      <p class="help" id="kit-progress-help" data-i18n="zip.progressHelp"></p>
       <div class="dialog__actions">
         <button class="btn btn--quiet" type="button" id="kit-cancel" data-i18n="zip.cancel">Cancelar exportación</button>
       </div>

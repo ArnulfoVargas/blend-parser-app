@@ -13,7 +13,7 @@ use crate::dto::{self, BucketPickDto, HitDto, PaintDto, PrefsDto, PrintersDto, P
 use crate::error::{in_range, AppError, CmdResult};
 use crate::prefs::{PlatePrefs, Prefs, WastePrefs};
 use crate::profiles::Store;
-use crate::state::{AppState, Document};
+use crate::state::{AppState, Document, KitCache};
 
 /// Runs `f` on the open document in a blocking worker, with the print settings.
 async fn with_doc<R: Send + 'static>(
@@ -161,12 +161,15 @@ pub async fn open_blend(
             offset_mm: [0.0; 2],
             filaments: Default::default(),
             kit: None,
+            kit_cache: None,
         };
         // With colours from the inventory only, the model starts with spools the user has.
         if let Some(owned) = state.filaments.lock()?.inventory() {
             doc.suggest_from_inventory(&owned, 4);
         }
-        let summary = dto::summary(&doc, &prefs);
+        let fitted = fit_on_import(&mut doc, &prefs);
+        let mut summary = dto::summary(&doc, &prefs);
+        summary.fitted_on_import = fitted;
         *state.doc.lock()? = Some(doc);
         Ok(summary)
     })
@@ -364,23 +367,42 @@ pub async fn reset_size(app: AppHandle) -> CmdResult<Summary> {
 #[tauri::command]
 pub async fn fit_to_plate(app: AppHandle) -> CmdResult<Summary> {
     with_doc(app, |d, prefs| {
-        let moved = d.offset_mm;
-        d.offset_mm = [0.0; 2];
-        let s = dto::summary(d, prefs);
-        let flat = s.size.target_mm[2] - s.size_mm[2];
-        let by_height = (d.printer.max_height_mm() + flat) / s.size.target_mm[2];
-        let k = s.plate.check.fit_factor.min(by_height);
-        // A hair under the limit, so the footprint does not touch the edge it was fitted to.
-        let size = s.size.target_mm.map(|v| (v * k * 0.999 * 100.0).floor() / 100.0);
-        if k.is_nan() || k <= 0.0 || size.iter().any(|v| !SIZE_RANGE.contains(v)) {
-            d.offset_mm = moved;
-            return Err(AppError::new("error.noRoom"));
-        }
-        d.project.set_size_mm(size);
+        fit(d, prefs)?;
         Ok(dto::summary(d, prefs))
     })
     .await
 }
+
+/// [`fit_to_plate`] on `d`: how much it grew (over 1) or shrank (under 1).
+fn fit(d: &mut Document, prefs: &Prefs) -> CmdResult<f32> {
+    let moved = d.offset_mm;
+    d.offset_mm = [0.0; 2];
+    let s = dto::summary(d, prefs);
+    let flat = s.size.target_mm[2] - s.size_mm[2];
+    let by_height = (d.printer.max_height_mm() + flat) / s.size.target_mm[2];
+    let k = s.plate.check.fit_factor.min(by_height);
+    // A hair under the limit, so the footprint does not touch the edge it was fitted to.
+    let size = s.size.target_mm.map(|v| (v * k * 0.999 * 100.0).floor() / 100.0);
+    if k.is_nan() || k <= 0.0 || size.iter().any(|v| !SIZE_RANGE.contains(v)) {
+        d.offset_mm = moved;
+        return Err(AppError::new("error.noRoom"));
+    }
+    d.project.set_size_mm(size);
+    Ok(k)
+}
+
+/// A model that comes in too big for the plate, or tiny (a file in metres or
+/// centimetres read as millimetres), is brought to the plate's size; one that
+/// fits keeps the size it has. Says whether it changed it.
+fn fit_on_import(d: &mut Document, prefs: &Prefs) -> bool {
+    let s = dto::summary(d, prefs);
+    let largest = s.size_mm.iter().copied().fold(0.0, f32::max);
+    let too_big = s.plate.check.fit_factor < 1.0 || s.size_mm[2] > d.printer.max_height_mm();
+    (too_big || largest < TINY_MM) && fit(d, prefs).is_ok()
+}
+
+/// Below this on its longest side, a model has come in at the wrong scale.
+const TINY_MM: f32 = 5.0;
 
 /// Moves the model's centre to `mm` from the plate's centre.
 #[tauri::command]
@@ -925,13 +947,14 @@ pub async fn set_selection(app: AppHandle, tris: Vec<u32>) -> CmdResult<dto::Sel
 }
 
 fn closure(c: dto::ClosureDto) -> CmdResult<bp_core::region::Closure> {
-    let (dto::ClosureDto::Shell { mm, .. } | dto::ClosureDto::Cap { mm }) = c;
+    let (dto::ClosureDto::Shell { mm, .. } | dto::ClosureDto::Cap { mm } | dto::ClosureDto::Inlay { mm, .. }) = c;
     in_range(mm, CLOSURE_RANGE, "error.closureRange")?;
-    if let dto::ClosureDto::Shell { clearance_mm, .. } = c {
+    if let dto::ClosureDto::Shell { clearance_mm, .. } | dto::ClosureDto::Inlay { clearance_mm, .. } = c {
         if mm <= 0.0 {
             return Err(AppError::with("error.closureRange", json!({ "min": 0.0, "max": CLOSURE_RANGE.end() })));
         }
-        in_range(clearance_mm, 0.0..=5.0, "error.clearanceRange")?;
+        let most = if matches!(c, dto::ClosureDto::Inlay { .. }) { 1.0 } else { 5.0 };
+        in_range(clearance_mm, 0.0..=most, "error.clearanceRange")?;
     }
     Ok(c.into())
 }
@@ -1284,16 +1307,172 @@ pub async fn undo(app: AppHandle) -> CmdResult<Summary> {
 /// Set to stop the colour kit being exported.
 static KIT_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Stops the colour kit export at its next picture or file; nothing is left behind.
+/// Stops the colour kit export or preview at its next step; nothing is left behind.
 #[tauri::command]
 pub fn cancel_color_zip() {
     KIT_CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The kit settings checked as the user typed them.
+fn check_kit(o: &bp_3mf::project_file::KitSettings) -> CmdResult<()> {
+    in_range(o.voxel_mm, 0.2..=2.0, "error.kitDetailRange")?;
+    in_range(o.depth_mm, 0.0..=50.0, "error.kitDepthRange")?;
+    in_range(o.clearance_mm, 0.0..=1.0, "error.kitClearanceRange")?;
+    if let Some(p) = o.pins {
+        in_range(p.diameter_mm, 2.0..=20.0, "error.kitPinDiameterRange")?;
+        in_range(p.depth_mm, 1.0..=20.0, "error.kitPinDepthRange")?;
+        in_range(p.clearance_mm, 0.0..=1.0, "error.kitPinClearanceRange")?;
+    }
+    Ok(())
+}
+
+/// The model cut into the kit's pieces, as `options` asks, remembered on the
+/// document: the same settings on the same paint reuse the last cut, so the
+/// ZIP after a preview comes straight out. `emit` hears `split`, `closing`,
+/// `cutting` and `inlays`; `cancelled` stops the hand-assembly split.
+fn kit_split(
+    d: &mut Document,
+    options: bp_3mf::project_file::KitSettings,
+    emit: &(dyn Fn(&str, usize, usize) + Sync),
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> CmdResult<(bp_core::Split, Option<bp_core::AssembleReport>)> {
+    let bp_3mf::project_file::KitSettings {
+        voxel_mm,
+        depth_mm,
+        core_slot,
+        min_piece_mm3,
+        pins,
+        method,
+        clearance_mm,
+        exact_paint,
+        ..
+    } = options;
+    let min_piece_mm3 = min_piece_mm3.max(0.0);
+    d.kit = Some(bp_3mf::project_file::KitSettings { min_piece_mm3, ..options });
+    // What the ZIP holds and how plates fill leave the pieces as they are.
+    let settings =
+        bp_3mf::project_file::KitSettings { mix: false, contents: Default::default(), min_piece_mm3, ..options };
+    let fingerprint = d.project.paint_fingerprint();
+    if let Some(c) = d.kit_cache.as_ref().filter(|c| c.fingerprint == fingerprint && c.settings == settings) {
+        return Ok((c.split.clone(), c.report.clone()));
+    }
+    emit("split", 0, 0);
+    let params = bp_core::SplitParams {
+        voxel_mm,
+        depth_mm,
+        core_slot,
+        min_piece_mm3,
+        pins: pins.map(|p| bp_core::PinParams {
+            diameter_mm: p.diameter_mm,
+            depth_mm: p.depth_mm,
+            clearance_mm: p.clearance_mm,
+            ..Default::default()
+        }),
+        exact_skin: true,
+    };
+    let (split, report) = match method {
+        bp_3mf::project_file::KitMethod::Voxel => (d.project.split_by_color(params), None),
+        bp_3mf::project_file::KitMethod::Assemble => {
+            let assemble = bp_core::AssembleParams {
+                // 0 asks for the usual depth, as "to the middle" does for voxels.
+                depth_mm: if depth_mm > 0.0 { depth_mm } else { bp_core::AssembleParams::default().depth_mm },
+                clearance_mm,
+                min_piece_mm3,
+                core_slot,
+                pins: params.pins,
+                exact_paint,
+                ..Default::default()
+            };
+            let step = |s: bp_core::AssembleStep| match s {
+                bp_core::AssembleStep::Closing => emit("closing", 0, 0),
+                bp_core::AssembleStep::Cutting { cuts } => emit("cutting", cuts, 0),
+                bp_core::AssembleStep::Inlays { done, total } => emit("inlays", done, total),
+            };
+            let watch = bp_core::AssembleWatch { step: &step, cancelled };
+            match d.project.assemble_by_color_watched(assemble, &watch) {
+                Ok((split, report)) => (split, Some(report)),
+                Err(bp_core::AssembleError::Empty) => return Err(AppError::new("error.kitEmpty")),
+                Err(bp_core::AssembleError::Open) => return Err(AppError::new("error.kitOpen")),
+                Err(bp_core::AssembleError::Cancelled) => return Err(AppError::new("error.kitCancelled")),
+            }
+        }
+    };
+    if cancelled() {
+        return Err(AppError::new("error.kitCancelled"));
+    }
+    if split.pieces.is_empty() {
+        return Err(AppError::new("error.kitEmpty"));
+    }
+    d.kit_cache = Some(KitCache { fingerprint, settings, split: split.clone(), report: report.clone() });
+    Ok((split, report))
+}
+
+/// `kitProgress` events to the window, and whether the user asked to stop.
+fn kit_watch(app: &AppHandle) -> (impl Fn(&str, usize, usize) + Sync, impl Fn() -> bool + Sync) {
+    let handle = app.clone();
+    let emit = move |stage: &str, done: usize, total: usize| {
+        let _ = handle.emit("kitProgress", dto::KitProgressDto { stage: stage.to_string(), done, total });
+    };
+    (emit, || KIT_CANCEL.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// The kit's pieces without writing anything, to look at before the ZIP: how
+/// many and what became of the paint. [`color_kit_mesh`] gives their shapes.
+#[tauri::command]
+pub async fn preview_color_kit(
+    app: AppHandle,
+    options: bp_3mf::project_file::KitSettings,
+) -> CmdResult<dto::KitPreviewDto> {
+    check_kit(&options)?;
+    KIT_CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+    let (emit, cancelled) = kit_watch(&app);
+    with_doc(app, move |d, _| {
+        let (split, report) = kit_split(d, options, &emit, &cancelled)?;
+        Ok(dto::KitPreviewDto {
+            pieces: split.pieces.len(),
+            pins: split.pins.len(),
+            dropped: split.dropped,
+            plane_cuts: report.as_ref().map_or(0, |r| r.plane_cuts),
+            inlays: report.as_ref().map_or(0, |r| r.inlays),
+            lost_mm2: report.as_ref().map_or(0.0, |r| r.lost.iter().map(|l| l.1).sum()),
+            solidified_mm: report.as_ref().and_then(|r| r.solidified),
+            repaired: report.as_ref().is_some_and(|r| r.repaired),
+            glued: report.as_ref().map_or(0, |r| r.glued),
+        })
+    })
+    .await
+}
+
+/// The pieces of the last kit cut, in millimetres where they sit in the model:
+/// `u32 pieces`, then for each `u32 slot | f32 insert[3] (0 when none) |
+/// u32 vertices, u32 triangles | f32 positions[3 * vertices] | u32 corners[3 * triangles]`.
+#[tauri::command]
+pub async fn color_kit_mesh(app: AppHandle) -> CmdResult<Response> {
+    let bytes = with_doc(app, |d, _| {
+        let c = d.kit_cache.as_ref().ok_or(AppError::new("error.kitEmpty"))?;
+        let mut out = Vec::new();
+        out.extend((c.split.pieces.len() as u32).to_le_bytes());
+        for p in &c.split.pieces {
+            out.extend(u32::from(p.slot).to_le_bytes());
+            for x in p.insert.unwrap_or([0.0; 3]) {
+                out.extend(x.to_le_bytes());
+            }
+            out.extend((p.positions.len() as u32).to_le_bytes());
+            out.extend((p.tris.len() as u32).to_le_bytes());
+            out.extend(p.positions.iter().flatten().flat_map(|x| x.to_le_bytes()));
+            out.extend(p.tris.iter().flatten().flat_map(|x| x.to_le_bytes()));
+        }
+        Ok(out)
+    })
+    .await?;
+    Ok(Response::new(bytes))
+}
+
 /// The model split into solid pieces per colour, laid out on plates, with
 /// STLs and an assembly guide in `lang`, all in one ZIP. It is written next to
 /// `path` and renamed into place only once complete; `kitProgress` events say
-/// how far it has got, and [`cancel_color_zip`] stops it.
+/// how far it has got, and [`cancel_color_zip`] stops it. Right after a
+/// preview with the same settings, the previewed pieces go in as they are.
 #[tauri::command]
 pub async fn export_color_zip(
     app: AppHandle,
@@ -1301,56 +1480,16 @@ pub async fn export_color_zip(
     options: bp_3mf::project_file::KitSettings,
     lang: String,
 ) -> CmdResult<dto::KitDto> {
-    let bp_3mf::project_file::KitSettings { voxel_mm, depth_mm, core_slot, min_piece_mm3, mix, contents, pins } =
-        options;
+    check_kit(&options)?;
+    let bp_3mf::project_file::KitSettings { mix, contents, .. } = options;
     let lang = bp_3mf::KitLang::from_code(&lang);
-    in_range(voxel_mm, 0.2..=2.0, "error.kitDetailRange")?;
-    in_range(depth_mm, 0.0..=50.0, "error.kitDepthRange")?;
-    if let Some(p) = pins {
-        in_range(p.diameter_mm, 2.0..=20.0, "error.kitPinDiameterRange")?;
-        in_range(p.depth_mm, 1.0..=20.0, "error.kitPinDepthRange")?;
-        in_range(p.clearance_mm, 0.0..=1.0, "error.kitPinClearanceRange")?;
-    }
     if !contents.any() {
         return Err(AppError::new("error.kitNothing"));
     }
     KIT_CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
-    let handle = app.clone();
+    let (emit, cancelled) = kit_watch(&app);
     with_doc(app, move |d, prefs| {
-        let emit = |stage: &str, done: usize, total: usize| {
-            let _ = handle.emit("kitProgress", dto::KitProgressDto { stage: stage.to_string(), done, total });
-        };
-        let cancelled = || KIT_CANCEL.load(std::sync::atomic::Ordering::Relaxed);
-        emit("split", 0, 0);
-        let params = bp_core::SplitParams {
-            voxel_mm,
-            depth_mm,
-            core_slot,
-            min_piece_mm3: min_piece_mm3.max(0.0),
-            pins: pins.map(|p| bp_core::PinParams {
-                diameter_mm: p.diameter_mm,
-                depth_mm: p.depth_mm,
-                clearance_mm: p.clearance_mm,
-                ..Default::default()
-            }),
-            exact_skin: true,
-        };
-        d.kit = Some(bp_3mf::project_file::KitSettings {
-            voxel_mm,
-            depth_mm,
-            core_slot,
-            min_piece_mm3: params.min_piece_mm3,
-            mix,
-            contents,
-            pins,
-        });
-        let split = d.project.split_by_color(params);
-        if split.pieces.is_empty() {
-            return Err(AppError::new("error.kitEmpty"));
-        }
-        if cancelled() {
-            return Err(AppError::new("error.kitCancelled"));
-        }
+        let (split, report) = kit_split(d, options, &emit, &cancelled)?;
         emit("plates", 0, 0);
         // The plate as the user keeps it: margin, gap and, where colours mix, the tower.
         let waste = dto::waste_params(d, prefs);
@@ -1452,6 +1591,12 @@ pub async fn export_color_zip(
             pins: s.pins,
             unpinned: s.unpinned,
             bytes: std::fs::metadata(&path).map_or(0, |m| m.len()),
+            plane_cuts: report.as_ref().map_or(0, |r| r.plane_cuts),
+            inlays: report.as_ref().map_or(0, |r| r.inlays),
+            lost_mm2: report.as_ref().map_or(0.0, |r| r.lost.iter().map(|l| l.1).sum()),
+            solidified_mm: report.as_ref().and_then(|r| r.solidified),
+            repaired: report.as_ref().is_some_and(|r| r.repaired),
+            glued: report.as_ref().map_or(0, |r| r.glued),
         })
     })
     .await

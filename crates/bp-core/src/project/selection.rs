@@ -355,6 +355,8 @@ impl Project {
                 Closure::Shell { thickness: thickness / self.scale, clearance: clearance / self.scale }
             }
             Closure::Cap { depth } => Closure::Cap { depth: depth / self.scale },
+            // In final millimetres: the split works at the size it prints.
+            inlay @ Closure::Inlay { .. } => inlay,
         };
         let mut splits = vec![];
         let mut any = false;
@@ -374,7 +376,10 @@ impl Project {
                 *v = std::array::from_fn(|i| v[i] * self.stretch[i]);
             }
             let on: Vec<bool> = from.iter().map(|&t| selected.get(t as usize).copied().unwrap_or(false)).collect();
-            let mut split = region::split(&part, &on, closure)?;
+            let mut split = match closure {
+                Closure::Inlay { depth, clearance } => region::split_inlays(&part, &on, depth, clearance, self.scale)?,
+                _ => region::split(&part, &on, closure)?,
+            };
             for piece in std::iter::once(&mut split.rest).chain(split.regions.iter_mut()) {
                 for o in &mut piece.origins {
                     *o = o.and_then(|t| from.get(t as usize).copied());

@@ -82,7 +82,13 @@ texturas en un `.3mf` que Bambu Studio abre **ya pintado por filamento**.
 - Miniatura en el 3MF: el modelo con sus colores de filamento, dibujado por el visor
   (tres cuartos, de frente o como se ve; en Preferencias), para Bambu Studio, Bambu Handy y
   el explorador de archivos. Si el visor no puede dibujarla, el 3MF sale sin ella.
-- Exportar por color: divide el modelo en piezas **sólidas** (no cáscaras) que encajan entre sí.
+- Exportar por color **para armar a mano** (el método por defecto): cada pieza es de un solo color y
+  tiene un camino recto y libre para entrar en su sitio, en el orden de la guía. Donde el borde de un
+  color es casi plano (una pierna, la cabeza, una bota) esa parte sale entera y se pega sobre el
+  corte, con pasadores opcionales; las demás manchas son incrustaciones de paredes rectas que entran
+  en su hueco con la holgura elegida. Funciona con modelos abiertos (se cierran antes) y con cáscaras
+  que se solapan. Ver [Separar por color para armar a mano](#separar-por-color-para-armar-a-mano).
+- Exportar por color **por vóxeles**: divide el modelo en piezas **sólidas** (no cáscaras) que encajan entre sí.
   Cada voxel interior toma el color de la superficie pintada más cercana, o solo hasta una
   profundidad dada sobre un núcleo de un color; las migas se unen a su vecina. Las superficies se
   pulen igual a ambos lados de cada unión: el borde de color queda sobre la superficie del modelo
@@ -373,6 +379,8 @@ crates/
     kit         Orientación de cada pieza, acomodo en placas por color y orden de armado
     render      Renderizador por software para las imágenes de la guía
     split/shells  Cáscaras que siguen la pintura y encajan en el cuerpo principal
+    split/assemble  Piezas que se arman a mano: cortes planos en los bordes de color, incrustaciones
+                con dirección de entrada, orden de armado y cierre de modelos abiertos
     bvh         Picking del pincel, consulta por esfera, punto más cercano
     fit         Cortes necesarios para caber en la placa y reparto de piezas en placas
     connect     Conectores de un corte: geometría, holgura, validación y colocación automática
@@ -497,6 +505,45 @@ con Blender unos 2,5 s.
   la cara interior de una carcasa toma la pintura de la cara de la que sale, y paredes y tapas el
   color de la superficie donde la tocan. Varias regiones separadas son varias piezas; extraídas
   quedan en su sitio o sobre la placa junto al modelo, con la cara exterior hacia arriba.
+
+### Separar por color para armar a mano
+
+El reparto por vóxeles da a cada punto interior el color de la superficie más cercana; en un modelo
+complejo eso deja uniones que se traban entre sí (piezas sin ningún lado por el que entrar). Este
+método (`crates/bp-core/src/split/assemble.rs`) construye cada pieza con su camino de entrada:
+
+- **Cortes planos.** Para cada mancha de color, cada borde casi plano (todos los bordes de la mancha
+  en ese plano a la vez) propone un plano. El corte se acepta si, con booleanas exactas, la parte de
+  ese lado es mayoritariamente de ese color, su cara de corte coincide con el borde pintado (no corta
+  otra cosa) y sale en línea recta a lo largo de la normal sin tocar el resto. Antes de cualquier
+  booleana, un filtro barato descarta los planos que cortan la superficie cerca del borde pero fuera
+  de él (una mancha sobre un costado). La parte se divide otra vez con su color como cuerpo. Una parte
+  se pega a lo que tiene al otro lado de su corte, el cuerpo u otra parte cortada (las piernas
+  cortadas primero van bajo el cinturón cortado después), y va después de ella.
+- **Incrustaciones.** Una mancha vista entera desde una dirección `d` (todas sus caras miran hacia `d`
+  y nada del modelo la tapa: rayos desde el centro, las esquinas y el medio de las aristas de cada
+  triángulo) es el modelo dentro de un prisma de paredes rectas a lo largo de `d`, tan hondo como se
+  pide y nunca más de lo que deja el modelo (donde es fino, la atraviesa). Su hueco es el mismo prisma
+  con el borde desplazado la holgura hacia fuera y el fondo hundido lo mismo. Una mancha que ninguna
+  dirección ve entera se divide por la orientación de sus caras, cada vez más fino; lo que queda (un
+  pliegue oculto, una franja más estrecha que la pared mínima) conserva el color del cuerpo y el
+  resumen lo dice en mm².
+- **Orden.** Donde dos prismas se cruzan, el planeado primero conserva el suyo entero y el siguiente
+  se recorta para dejarle sitio; el recortado entra antes. Cada pieza se desliza dentro de su prisma,
+  en el que no entra nada de lo ya colocado, así que el orden siempre funciona. Los trozos del cuerpo
+  que una incrustación pasante deja sueltos (la punta de una oreja) buscan su dirección entre varias
+  candidatas, comprobando con booleanas que nada se cruce.
+- **Modelos abiertos o con cáscaras solapadas.** Las cáscaras se unen con una booleana. Si la
+  superficie no encierra un volumen, se decide qué es interior con la votación por rayos del método
+  por vóxeles (que ignora los agujeros), se arma un campo con signo y su superficie se malla con el
+  `level_set` de manifold, que siempre da una variedad cerrada; el color pasa del punto más cercano.
+- **Comprobación local** (`cargo run --release -p bp-core --example assemble_diag -- DIR MODELO.obj`):
+  pinta modelos OBJ (bandas como ropa, manchas al azar o mitades), los divide y comprueba que cada
+  pieza esté cerrada, que el volumen cuadre y que cada pieza entre en el orden del kit sin chocar,
+  desplazándola por su camino con booleanas exactas. Con Armadillo, Lucy, Happy Buddha, el dragón
+  XYZ, el caballo, el conejo de Stanford (abierto), el ogro (abierto), Spot, Nefertiti y Max Planck
+  no queda ningún choque por encima del ruido de las booleanas (centésimas de mm³ donde se tocan
+  caras; el mayor, 1,5 mm³ a lo largo del borde de una incrustación de 6 cm³ del conejo).
 
 ### Separar por color y volúmenes complementarios (#38)
 

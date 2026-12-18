@@ -28,6 +28,17 @@ pub struct Document {
     pub filaments: HashMap<String, bp_3mf::filament::Filament>,
     /// How the colour kit was last cut, to offer the same next time.
     pub kit: Option<bp_3mf::project_file::KitSettings>,
+    /// The last colour split, so the ZIP after a preview is not cut again.
+    pub kit_cache: Option<KitCache>,
+}
+
+/// A colour split and what it was cut from: the model's
+/// [`Project::paint_fingerprint`] and the settings that shape the pieces.
+pub struct KitCache {
+    pub fingerprint: u64,
+    pub settings: bp_3mf::project_file::KitSettings,
+    pub split: bp_core::Split,
+    pub report: Option<bp_core::AssembleReport>,
 }
 
 impl Document {
@@ -109,6 +120,7 @@ mod tests {
             offset_mm: [0.0; 2],
             filaments: HashMap::new(),
             kit: None,
+            kit_cache: None,
         };
         let catalog = bp_3mf::filament::catalog();
         let owned: Vec<_> = catalog.iter().filter(|f| f.kind == "PLA Basic").cloned().collect();

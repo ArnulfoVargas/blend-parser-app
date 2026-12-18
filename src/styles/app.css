@@ -663,3 +663,15 @@ html, body, .app, .work, .stage, .stage__view { overflow: clip; }
 .plates-active__chip { align-self: flex-start; padding: var(--space-3xs) var(--space-sm); border-radius: var(--radius-pill); background: var(--color-accent-soft); color: var(--color-accent-deep); font: 500 var(--text-sm)/1.4 var(--font-outlier); }
 .move-plates { display: flex; flex-direction: column; gap: var(--space-2xs); }
 .move-plate { display: flex; align-items: center; gap: var(--space-xs); min-height: 32px; cursor: pointer; }
+
+/* The colour kit's pieces on show before the ZIP. */
+.kit-view { position: absolute; z-index: 3; top: var(--space-md); right: var(--space-md); display: flex; flex-direction: column; gap: var(--space-xs); width: min(20rem, calc(100% - 2 * var(--space-md))); max-height: calc(100% - 2 * var(--space-md)); overflow-y: auto; padding: var(--space-sm) var(--space-md); border-radius: var(--radius-input); background: color-mix(in oklab, var(--color-paper) 92%, transparent); box-shadow: 0 0 0 1px var(--color-rule), var(--shadow-card); backdrop-filter: blur(6px); font-size: var(--text-sm); }
+.kit-view[hidden] { display: none; }
+.kit-view h3 { margin: 0; font-size: var(--text-md, 1rem); }
+.kit-view p { margin: 0; }
+.kit-view__notes { margin: 0; padding: var(--space-2xs) var(--space-xs); list-style: none; border-radius: 6px; background: var(--color-warn-soft); color: var(--color-warn-ink); }
+.kit-view__keys { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; color: var(--color-ink-2); }
+.kit-view__keys li { display: flex; align-items: center; gap: var(--space-xs); }
+.kit-view__keys i { flex: none; width: 14px; height: 10px; border-radius: 2px; box-shadow: 0 0 0 1px var(--color-rule); }
+.kit-view__pull { display: grid; gap: 2px; }
+.kit-view__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2xs); }

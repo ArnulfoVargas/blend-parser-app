@@ -61,6 +61,34 @@ pub struct KitSettings {
     /// Pins keying the pieces together; `None` leaves them to glue.
     #[serde(default)]
     pub pins: Option<KitPins>,
+    /// How the model is split. Kits saved before there was a choice open
+    /// with the hand-assembly split.
+    #[serde(default)]
+    pub method: KitMethod,
+    /// Gap round each inlay in its pocket (hand-assembly split), in mm.
+    #[serde(default = "default_inlay_clearance")]
+    pub clearance_mm: f32,
+    /// Hand-assembly split: every bit of paint a piece of its colour, some
+    /// glued in place rather than slid in (see `bp_core::AssembleParams::exact_paint`).
+    #[serde(default)]
+    pub exact_paint: bool,
+}
+
+fn default_inlay_clearance() -> f32 {
+    0.15
+}
+
+/// How the colour kit splits the model.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum KitMethod {
+    /// Pieces that always go together by hand: parts cut off at flat colour
+    /// borders and inlays that slide straight in (see `bp_core::split::assemble`).
+    #[default]
+    Assemble,
+    /// Solid pieces from voxels, each inside point to its nearest colour:
+    /// joins follow the paint closely but can lock round each other.
+    Voxel,
 }
 
 /// Size of the pins that key the kit's pieces together (see `bp_core::PinParams`).
