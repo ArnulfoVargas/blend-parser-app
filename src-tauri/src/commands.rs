@@ -241,6 +241,54 @@ pub async fn set_palette(app: AppHandle, colors: Vec<String>) -> CmdResult<Summa
     .await
 }
 
+/// Preview only. The inventory preference for ordinary suggestions is independent.
+#[tauri::command]
+pub async fn suggest_spectrum(app: AppHandle, slots: usize, limit: usize) -> CmdResult<Option<bp_3mf::spectrum::Plan>> {
+    let owned = app.state::<AppState>().filaments.lock()?.owned();
+    with_doc(app, move |d, _| Ok(bp_3mf::spectrum::suggest(&d.project.spectrum_samples(), &owned, slots, limit))).await
+}
+
+#[tauri::command]
+pub async fn compare_spectrum(
+    app: AppHandle,
+    slots: usize,
+    limit: usize,
+    preview: serde_json::Value,
+) -> CmdResult<Response> {
+    let owned = app.state::<AppState>().filaments.lock()?.owned();
+    let bytes = with_doc(app, move |d, _| {
+        let plan = bp_3mf::spectrum::suggest(&d.project.spectrum_samples(), &owned, slots, limit)
+            .filter(|p| p.selection() == preview)
+            .ok_or(AppError::new("error.spectrumChanged"))?;
+        Ok(plan.comparison(&d.project))
+    })
+    .await?;
+    Ok(Response::new(bytes))
+}
+
+/// Recompute from trusted state and reject stale inventory/recipe previews.
+#[tauri::command]
+pub async fn export_spectrum(
+    app: AppHandle,
+    path: String,
+    lang: String,
+    slots: usize,
+    limit: usize,
+    preview: serde_json::Value,
+) -> CmdResult<()> {
+    let owned = app.state::<AppState>().filaments.lock()?.owned();
+    with_doc(app, move |d, prefs| {
+        let plan = bp_3mf::spectrum::suggest(&d.project.spectrum_samples(), &owned, slots, limit)
+            .ok_or(AppError::new("error.spectrumChanged"))?;
+        let expected = plan.selection();
+        if preview != expected {
+            return Err(AppError::new("error.spectrumChanged"));
+        }
+        write_selected_3mf(d, prefs, &path, &lang, None, None, Some(&plan))
+    })
+    .await
+}
+
 /// Detects up to `count` colours again, picking from the owned spools in inventory mode.
 #[tauri::command]
 pub async fn suggest_palette(app: AppHandle, count: usize) -> CmdResult<Summary> {
@@ -1614,12 +1662,12 @@ pub async fn export_3mf(
     objects: Option<Vec<u32>>,
     thumbnails: Option<(Vec<u8>, Vec<u8>)>,
 ) -> CmdResult<()> {
-    with_doc(app, move |d, prefs| write_selected_3mf(d, prefs, &path, &lang, objects, thumbnails.as_ref())).await
+    with_doc(app, move |d, prefs| write_selected_3mf(d, prefs, &path, &lang, objects, thumbnails.as_ref(), None)).await
 }
 
 #[cfg(feature = "bench")]
 pub(crate) fn write_3mf(d: &Document, prefs: &Prefs, path: &str) -> CmdResult<()> {
-    write_selected_3mf(d, prefs, path, "es", None, None)
+    write_selected_3mf(d, prefs, path, "es", None, None, None)
 }
 
 fn write_selected_3mf(
@@ -1629,18 +1677,30 @@ fn write_selected_3mf(
     lang: &str,
     objects: Option<Vec<u32>>,
     thumbnails: Option<&(Vec<u8>, Vec<u8>)>,
+    spectrum: Option<&bp_3mf::spectrum::Plan>,
 ) -> CmdResult<()> {
-    let mut parts = d.project.export_parts();
+    let copy = spectrum.map(|p| d.project.spectrum_copy(p.palette()));
+    let project = copy.as_ref().unwrap_or(&d.project);
+    let mut parts = project.export_parts();
     if let Some(keep) = &objects {
         parts.retain(|p| keep.contains(&p.object));
     }
     if parts.is_empty() {
         return Err(AppError::new("error.noObjects"));
     }
-    let filaments = d.slot_colors().iter().map(|c| bp_core::color::to_hex(*c)).collect();
-    let slots = d.slot_filaments().iter().map(|f| f.map(|f| bp_3mf::filament::for_slot(&f.kind, &d.printer))).collect();
+    let (filaments, slots, volumes_mm3) = match spectrum {
+        Some(plan) => (
+            plan.physical().iter().map(|f| f.hex.clone()).collect(),
+            plan.physical().iter().map(|f| Some(bp_3mf::filament::for_slot(&f.kind, &d.printer))).collect(),
+            Vec::new(),
+        ),
+        None => (
+            d.slot_colors().iter().map(|c| bp_core::color::to_hex(*c)).collect(),
+            d.slot_filaments().iter().map(|f| f.map(|f| bp_3mf::filament::for_slot(&f.kind, &d.printer))).collect(),
+            dto::flush_matrix(d).0,
+        ),
+    };
     let name = Path::new(&d.file_name).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    let (volumes_mm3, _) = dto::flush_matrix(d);
     let model = bp_3mf::Model {
         plate_count: d.project.plate_count(),
         name: &name,
@@ -1670,8 +1730,12 @@ fn write_selected_3mf(
         thumbnail: thumbnails.map(|(large, small)| bp_3mf::Thumbnail { large, small }),
     };
     let file = std::fs::File::create(path).map_err(|e| AppError::file(path, e))?;
-    bp_3mf::write(std::io::BufWriter::new(file), &model)
-        .map_err(|e| AppError::with("error.3mfWrite", json!({ "detail": e.to_string() })))
+    let out = std::io::BufWriter::new(file);
+    match spectrum {
+        Some(plan) => bp_3mf::write_spectrum(out, &model, plan),
+        None => bp_3mf::write(out, &model),
+    }
+    .map_err(|e| AppError::with("error.3mfWrite", json!({ "detail": e.to_string() })))
 }
 
 /// One STL per colour in a ZIP, its colour list in `lang`. Returns how many colour files were written.

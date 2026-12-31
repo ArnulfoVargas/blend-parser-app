@@ -7,6 +7,7 @@ import "@fontsource/instrument-sans/500.css";
 import "@fontsource/dm-mono/400.css";
 import "@fontsource/dm-mono/500.css";
 import "./styles/app.css";
+import { spectrumPanel } from "./spectrum";
 import "./styles/section-line.css";
 
 import * as THREE from "three";
@@ -894,6 +895,7 @@ function renderImportWarnings(s: Summary) {
 
 function render(s: Summary) {
   summary = s;
+  spectrum.reset();
   // The pieces on show were cut from the model as it was.
   closeKitView();
   viewer.setCutParts(s.parts);
@@ -2004,6 +2006,15 @@ thumbSelect.addEventListener("change", () => {
 const thumbAngle = () => thumbSelect.value as ThumbAngle;
 
 /** Saves the 3MF with `objects` (all when null). */
+const spectrum = spectrumPanel(openFilaments, (e) => toast(errText(e), "error"), async (plan, valid) => {
+  if (!summary?.parts.length || app.dataset.state !== "ready" || !(await confirmOversize())) return;
+  const path = await save({ defaultPath: summary.fileName.replace(MODEL_EXT, "") + "-spectrum.3mf",
+    filters: [{ name: "3MF", extensions: ["3mf"] }] });
+  if (!path || !valid()) return;
+  await api.exportSpectrum(path, currentLang(), 12, plan);
+  toast(t("export.saved", { path }));
+});
+
 async function export3mf(objects: number[] | null) {
   const btn = $<HTMLButtonElement>("#export");
   if (app.dataset.state !== "ready" || !summary?.parts.length || btn.getAttribute("aria-busy") === "true") return;
@@ -2042,6 +2053,7 @@ function fillPieces(ids: number[]) {
 }
 $("#export").addEventListener("click", () => {
   if (app.dataset.state !== "ready" || !summary) return;
+  if (spectrum.active()) return void spectrum.exportPlan();
   const ids = summary.plate.objectIds;
   if (ids.length < 2) return void export3mf(null);
   fillPieces(ids);

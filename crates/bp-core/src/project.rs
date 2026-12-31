@@ -2115,6 +2115,22 @@ impl Project {
 
     // ---- palette ----------------------------------------------------------
 
+    /// Sample the source surface without changing the current painting.
+    pub fn spectrum_samples(&self) -> Vec<Rgb> {
+        let field = ColorField::new(&self.scene, &self.shape);
+        palette::surface_samples(&field, &self.shape, 4096, 1)
+    }
+
+    /// Automatic recolouring for a separate export. Never reinterpret manual
+    /// slot numbers or colour merges as newly generated recipe indices.
+    pub fn spectrum_copy(&self, colors: Vec<Rgb>) -> Self {
+        let mut copy = self.clone();
+        copy.clear_hand_paint();
+        copy.palette.clear();
+        copy.set_palette(colors);
+        copy
+    }
+
     pub fn suggest_palette(&self, n: usize) -> Vec<Rgb> {
         let field = ColorField::new(&self.scene, &self.shape);
         let samples = palette::surface_samples(&field, &self.shape, 300_000, 1);
@@ -3552,6 +3568,19 @@ mod tests {
         assert!(p.undo());
         assert_eq!(p.palette().len(), 2);
         assert_eq!(p.export_parts()[0].paint, before);
+    }
+
+    #[test]
+    fn spectrum_copy_preserves_source_and_resets_merges() {
+        let mut p = Project::new(scene(), 2);
+        let before = p.palette().to_vec();
+        p.merge_slots(1, 0);
+        let hash = p.paint_fingerprint();
+        assert_eq!(p.spectrum_samples().len(), 4096);
+        let copy = p.spectrum_copy(before);
+        assert_eq!(copy.palette().len(), 2);
+        assert_eq!(p.palette().len(), 1);
+        assert_eq!(p.paint_fingerprint(), hash);
     }
 
     #[test]
