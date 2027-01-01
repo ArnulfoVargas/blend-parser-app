@@ -1,0 +1,17 @@
+.spectrum-mode, .sp-row { display:flex; gap:var(--space-sm); align-items:center; justify-content:space-between; }
+.spectrum-mode .btn { flex:1; padding-inline:6px; }
+.spectrum-mode [aria-pressed=true] { background:var(--color-accent-deep); color:white; }
+.ams.has-spectrum :is(#h-ams, #slots, .ams__hint, #suggest, .swaps) { display:none; }
+.spectrum, #sp-result, #sp-spools { display:grid; gap:var(--space-sm); }
+.spectrum { font-size:var(--text-sm); }
+.spectrum h3 { font-size:var(--text-md); }
+#sp-spools div { display:flex; align-items:center; gap:8px; overflow-wrap:anywhere; }
+#sp-spools i, #sp-mixes button { border-radius:var(--radius-input); border:1px solid var(--color-rule); }
+#sp-spools i { width:28px; height:28px; flex:none; }
+#sp-mixes { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; }
+#sp-mixes button { height:32px; cursor:pointer; }
+#sp-mixes [aria-pressed=true] { outline:2px solid var(--color-ink); outline-offset:2px; }
+#sp-dialog { width:min(820px,94vw); max-width:94vw; }
+#sp-dialog figure { flex:1; min-width:0; margin:0; display:grid; gap:8px; }
+#sp-dialog canvas { width:100%; border-radius:var(--radius-card); }
+#sp-dialog output { font-family:var(--font-outlier); }

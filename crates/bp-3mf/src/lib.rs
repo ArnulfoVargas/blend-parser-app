@@ -13,6 +13,7 @@ pub mod kit;
 pub mod plate;
 mod printer;
 pub mod project_file;
+pub mod spectrum;
 pub use kit::{kit_bed, write_kit_zip, write_kit_zip_with, KitInfo, KitSummary, Lang as KitLang, Stage as KitStage};
 pub use plate::{centred_room, PlateCheck, Rect, Reserve};
 pub use printer::{canonical_id, catalog, Printer, PrinterProfile, NOZZLES};
@@ -442,7 +443,7 @@ fn thumbnail_rels() -> String {
 }
 
 pub fn write<W: Write + Seek>(out: W, model: &Model) -> zip::result::ZipResult<()> {
-    write_package(out, model, &[])
+    write_package(out, model, &[], None)
 }
 
 /// Writes an assembly whose parts each use a single filament, indexed from zero.
@@ -456,10 +457,24 @@ pub fn write_filament_parts<W: Write + Seek>(
     {
         return Err(zip::result::ZipError::InvalidArchive("invalid filament assignment".into()));
     }
-    write_package(out, model, part_filaments)
+    write_package(out, model, part_filaments, None)
 }
 
-fn write_package<W: Write + Seek>(out: W, model: &Model, part_filaments: &[u8]) -> zip::result::ZipResult<()> {
+/// The mesh must already be painted in Plan::palette order. Virtual colours
+/// live only in the recipe table, never in physical printer settings.
+pub fn write_spectrum<W: Write + Seek>(out: W, model: &Model, plan: &spectrum::Plan) -> zip::result::ZipResult<()> {
+    if !model.filaments.iter().map(String::as_str).eq(plan.physical().iter().map(|f| f.hex.as_str())) {
+        return Err(zip::result::ZipError::InvalidArchive("spectrum slot mismatch".into()));
+    }
+    write_package(out, model, &[], Some(plan))
+}
+
+fn write_package<W: Write + Seek>(
+    out: W,
+    model: &Model,
+    part_filaments: &[u8],
+    spectrum: Option<&spectrum::Plan>,
+) -> zip::result::ZipResult<()> {
     let mut z = zip::ZipWriter::new(out);
     let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     let thumb = model.thumbnail.filter(Thumbnail::is_png);
@@ -478,6 +493,10 @@ fn write_package<W: Write + Seek>(out: W, model: &Model, part_filaments: &[u8]) 
     for (name, body) in files {
         z.start_file(name, opts)?;
         z.write_all(body.as_bytes())?;
+    }
+    if let Some(plan) = spectrum {
+        z.start_file("Metadata/mixed_filaments.json", opts)?;
+        z.write_all(plan.metadata().to_string().as_bytes())?;
     }
     if let Some(t) = thumb {
         // PNG is compressed already.

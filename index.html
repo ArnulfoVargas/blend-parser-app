@@ -711,6 +711,27 @@
         </details>
       </section>
 
+      <div class="spectrum-mode">
+        <button class="btn btn--sm" id="sp-standard" aria-pressed="true" data-i18n="sp.standard">Estándar</button>
+        <button class="btn btn--sm" id="sp-mode" aria-pressed="false">Full Spectrum</button>
+      </div>
+      <section id="sp-panel" class="spectrum" hidden>
+        <div class="sp-row"><label for="sp-count" data-i18n="sp.physical">Bobinas físicas</label>
+          <select id="sp-count"><option>2</option><option>3</option><option selected>4</option></select>
+        </div>
+        <button class="link" id="sp-stock" data-i18n="filaments.title">Mis filamentos</button>
+        <button class="btn btn--primary btn--sm" id="sp-suggest" data-i18n="sp.suggest">Sugerir combinación</button>
+        <p class="help" role="status" id="sp-status"></p>
+        <div id="sp-result" hidden>
+          <div id="sp-spools"></div>
+          <h3 data-i18n="sp.virtual">Mezclas estimadas</h3>
+          <div id="sp-mixes"></div>
+          <p class="help" id="sp-recipe"></p>
+          <button class="btn btn--sm" id="sp-compare" data-i18n="sp.compare">Comparar combinaciones</button>
+          <button class="btn btn--primary btn--sm" id="sp-export" data-i18n="sp.export">Exportar Full Spectrum</button>
+        </div>
+        <p class="help" data-i18n="sp.note"></p>
+      </section>
       <h2 id="h-ams" data-i18n="ams.title">Ranuras del AMS</h2>
       <ol class="slots" id="slots"></ol>
       <p class="ams__hint" data-i18n="ams.hint">Pulsa una ranura para pintar con ella. El círculo cambia su color.</p>
@@ -737,6 +758,18 @@
     <button class="ctx__item ctx__item--danger" type="button" role="menuitem" data-ctx="clear" data-i18n="ctx.clear">Vaciar esta placa</button>
   </div>
 
+  <dialog class="dialog" id="sp-dialog" aria-labelledby="sp-title">
+    <form method="dialog" class="dialog__body">
+      <h2 id="sp-title" data-i18n="sp.compare">Comparar combinaciones</h2>
+      <div class="sp-row">
+        <figure><figcaption data-i18n="sp.only">Solo bobinas</figcaption><canvas width="360" height="300"></canvas><output></output></figure>
+        <figure><figcaption>Full Spectrum</figcaption><canvas width="360" height="300"></canvas><output></output></figure>
+      </div>
+      <p class="help" data-i18n="sp.metric"></p>
+      <div class="dialog__actions"><button class="btn" data-i18n="common.close">Cerrar</button>
+      <button type="button" class="btn btn--primary" id="sp-accept" data-i18n="sp.export">Exportar Full Spectrum</button></div>
+    </form>
+  </dialog>
   <dialog class="dialog" id="clone-dialog" aria-labelledby="h-clone">
     <form method="dialog" class="dialog__body">
       <h2 id="h-clone" data-i18n="clone.title">Clonar objeto</h2>

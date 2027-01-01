@@ -5,6 +5,12 @@ export type Vec3 = [number, number, number];
 
 /** A spool colour: Bambu Lab's catalogue or the user's own. */
 export interface Filament { id: string; brand: string; kind: string; nameEs: string; nameEn: string; hex: string; custom: boolean }
+export interface SpectrumPlan {
+  physical: Filament[];
+  mixtures: { a: number; b: number; percentB: number; hex: string }[];
+  physicalDeltaE: number;
+  estimatedDeltaE: number;
+}
 export interface Filaments { filaments: Filament[]; owned: string[]; inventoryOnly: boolean }
 /** `hex` is what the slot prints (its filament's colour, when it has one); `detectedHex`, the colour found in the model. */
 export interface Slot { hex: string; detectedHex: string; filament: Filament | null; filamentDeltaE: number | null; triangles: number; nearest: [number, number] | null }
@@ -280,6 +286,11 @@ export const api = {
   inspectModel: (path: string, extras: string[], library: string | null = null) =>
     invoke<Companion[]>("inspect_model", { path, extras, library }),
   setPalette: (colors: string[]) => invoke<Summary>("set_palette", { colors }),
+  suggestSpectrum: (slots: number, limit: number) => invoke<SpectrumPlan | null>("suggest_spectrum", { slots, limit }),
+  compareSpectrum: (limit: number, { physical, mixtures }: SpectrumPlan) =>
+    invoke<ArrayBuffer>("compare_spectrum", { slots: physical.length, limit, preview: { physical, mixtures } }),
+  exportSpectrum: (path: string, lang: string, limit: number, { physical, mixtures }: SpectrumPlan) =>
+    invoke<void>("export_spectrum", { path, lang, slots: physical.length, limit, preview: { physical, mixtures } }),
   suggestPalette: (count: number) => invoke<Summary>("suggest_palette", { count }),
   filaments: () => invoke<Filaments>("filaments"),
   setFilamentOwned: (id: string, owned: boolean) => invoke<Filaments>("set_filament_owned", { id, owned }),
